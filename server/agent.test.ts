@@ -1,0 +1,482 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import type { ChatMessage } from "../shared/chat.ts";
+import { createAgent } from "./agent.ts";
+import { officialCase } from "./eval-cases.ts";
+import { createJsonTaskStore } from "./task-store.ts";
+
+test("组合请求用简称指向两个待办时，即便模型给了编号也先澄清", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "todo-review-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const store = createJsonTaskStore(join(temporary, "tasks.json"));
+  const before = store.createMany([{ title: "取公司的快递" }, { title: "取家里的快递" }]);
+  const reply = createAgent(store, async () => ({
+    action: "sequence",
+    steps: [
+      { action: "complete", number: 1 },
+      { action: "create", title: "换电池" },
+    ],
+  }));
+  assert.match(
+    await reply([{ role: "user", content: "把快递标成完成，然后加一条换电池。" }]),
+    /你指的是.*本轮清单未修改/,
+  );
+  assert.deepEqual(store.list(), before);
+});
+
+test("模型漏填会前提醒时，单场会议的明确时刻与提前量一起落盘", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "todo-review-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const store = createJsonTaskStore(join(temporary, "tasks.json"));
+  const reply = createAgent(store, async () => ({
+    action: "create",
+    title: "项目例会",
+    dueDate: "tomorrow",
+  }));
+  await reply([
+    { role: "user", content: "明天上午九点开项目例会，帮我记下来。开会前半小时提醒我。" },
+  ]);
+  const [task] = store.list();
+  assert.equal(task.eventTime, "09:00");
+  assert.equal(task.leadMinutes, 30);
+});
+
+test("官方六轮通过真实存储执行，重开清单仍能查询", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "todo-agent-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const filename = join(temporary, "tasks.json");
+  const tasks = createJsonTaskStore(filename);
+  const actions = [
+    () => ({ action: "create", title: "买牛奶" }),
+    () => ({ action: "create", title: "取快递" }),
+    () => ({ action: "list" }),
+    () => ({ action: "complete", number: 1 }),
+    () => ({ action: "delete", number: 2 }),
+    () => ({ action: "list" }),
+  ];
+  const reply = createAgent(tasks, async () => actions.shift()?.());
+  const messages: ChatMessage[] = [];
+  for (const turn of officialCase.turns) {
+    messages.push({ role: "user", content: turn.user });
+    const answer = await reply(messages);
+    for (const expected of turn.reply) assert.ok(answer.includes(expected));
+    assert.deepEqual(
+      tasks.list().map(({ title, done }) => [title, done]),
+      turn.tasks,
+    );
+    messages.push({ role: "assistant", content: answer });
+  }
+  const restarted = createAgent(createJsonTaskStore(filename), async () => ({ action: "list" }));
+  assert.match(
+    await restarted([{ role: "user", content: "还有哪些任务？" }]),
+    /^1\. 已完成 · 买牛奶 〔[a-f0-9]{12}〕$/,
+  );
+});
+
+test("追问后任务位置变化，序号仍指向上一次展示的对象", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "todo-agent-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const tasks = createJsonTaskStore(join(temporary, "tasks.json"));
+  const first = tasks.create("寄旧手机");
+  const second = tasks.create("寄新手机");
+  const third = tasks.create("寄备用手机");
+  const reply = createAgent(tasks, async (messages) =>
+    messages.at(-1)?.content.includes("寄手机")
+      ? { action: "clarify", numbers: [1, 2, 3] }
+      : { action: "delete", number: 2, reference: "recent" },
+  );
+  const messages: ChatMessage[] = [{ role: "user", content: "把寄手机那条删掉" }];
+  const question = await reply(messages);
+  messages.push({ role: "assistant", content: question }, { role: "user", content: "第二项" });
+  tasks.remove(first.id);
+  assert.equal(await reply(messages), "已删除「寄新手机」。");
+  assert.deepEqual(tasks.list(), [third]);
+
+  assert.match(await reply(messages), /清单已变化/);
+  assert.equal(
+    tasks.list().some((task) => task.id === second.id),
+    false,
+  );
+  assert.deepEqual(tasks.list(), [third]);
+});
+
+test("歧义追问期间不改动清单，选择后只完成对应任务", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "todo-agent-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const tasks = createJsonTaskStore(join(temporary, "tasks.json"));
+  const company = tasks.create("取公司的快递");
+  const home = tasks.create("取家里的快递");
+  const reply = createAgent(tasks, async (messages) =>
+    messages.at(-1)?.content === "家里的"
+      ? { action: "complete", number: 2 }
+      : { action: "clarify", numbers: [1, 2] },
+  );
+  const messages: ChatMessage[] = [{ role: "user", content: "快递拿了" }];
+  const question = await reply(messages);
+  assert.match(question, /取公司的快递.*取家里的快递/);
+  assert.deepEqual(tasks.list(), [company, home]);
+  messages.push({ role: "assistant", content: question }, { role: "user", content: "家里的" });
+  assert.equal(await reply(messages), "已完成「取家里的快递」。");
+  assert.deepEqual(tasks.list(), [company, { ...home, done: true }]);
+});
+
+test("拒绝无效动作、越界的任务编号和模型故障", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "todo-agent-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const tasks = createJsonTaskStore(join(temporary, "tasks.json"));
+  const existing = tasks.create("交电费");
+  const messages: ChatMessage[] = [{ role: "user", content: "删掉交电费" }];
+  for (const badOutput of [undefined, { action: "delete" }, { action: "create", title: " " }]) {
+    const reply = createAgent(tasks, async () => badOutput);
+    assert.match(await reply(messages), /清单未修改/);
+  }
+  const invented = createAgent(tasks, async () => ({ action: "delete", number: 99 }));
+  assert.match(await invented(messages), /找不到/);
+  const unavailable = createAgent(tasks, async () => {
+    throw new Error("test");
+  });
+  await assert.rejects(unavailable(messages), /模型暂时无法/);
+  assert.deepEqual(tasks.list(), [existing]);
+});
+
+test("模型首次返回空内容时只重试解析，通过校验后写入一次", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "todo-agent-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const tasks = createJsonTaskStore(join(temporary, "tasks.json"));
+  let calls = 0;
+  const reply = createAgent(tasks, async () => {
+    assert.deepEqual(tasks.list(), []);
+    return ++calls === 1 ? undefined : { action: "create", title: "浇花" };
+  });
+  assert.match(
+    await reply([{ role: "user", content: "帮我记一下浇花" }]),
+    /^已添加「浇花」。 〔[a-f0-9]{12}〕$/,
+  );
+  assert.equal(calls, 2);
+  assert.equal(tasks.list().length, 1);
+});
+
+test("续接成功回执时按任务标识改期，同名旧任务不动", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "todo-agent-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const tasks = createJsonTaskStore(join(temporary, "tasks.json"));
+  const old = tasks.create("取快递", "2026-11-25");
+  const messages: ChatMessage[] = [{ role: "user", content: "我现在去取快递" }];
+  let planCalls = 0;
+  const reply = createAgent(
+    tasks,
+    async (input) => {
+      ++planCalls;
+      if (planCalls === 1) return { action: "create", title: "取快递", dueDate: "today" };
+      assert.match(input[0].content, /最近一条单项成功回执对应当前清单 number=2/);
+      return {
+        action: "update",
+        number: planCalls === 2 ? 1 : 2,
+        reference: "recent",
+        dueDate: "tomorrow",
+      };
+    },
+    () => new Date(2026, 10, 26, 12),
+  );
+  messages.push(
+    { role: "assistant", content: await reply(messages) },
+    { role: "user", content: "那我明天再去取" },
+  );
+  const answer = await reply(messages);
+  assert.match(answer, /已更新「取快递」（截止 2026-11-27）/);
+  const stored = tasks.list();
+  assert.deepEqual(stored[0], old);
+  assert.equal(stored.length, 2);
+  assert.equal(stored[1].dueDate, "2026-11-27");
+  messages.push({ role: "assistant", content: answer }, { role: "user", content: "？" });
+  assert.match(await reply(messages), /我刚才处理的是第 2 项.*2026-11-27/);
+  assert.deepEqual(tasks.list(), stored);
+  assert.equal(planCalls, 3);
+});
+
+test("候选相同就明说相同，解释后编号仍能回答原澄清", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "todo-agent-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const tasks = createJsonTaskStore(join(temporary, "tasks.json"));
+  const original = tasks.createMany([{ title: "交材料" }, { title: "交材料" }]);
+  const reply = createAgent(tasks, async (messages) => {
+    switch (messages.at(-1)?.content) {
+      case "这两项差在哪儿":
+        return { action: "explain_context" };
+      case "第二项":
+        return { action: "complete", number: 1 };
+      default:
+        return { action: "clarify", numbers: [1, 2] };
+    }
+  });
+  const messages: ChatMessage[] = [{ role: "user", content: "交材料的那项做完了" }];
+  const prompt = await reply(messages);
+  assert.match(prompt, /第 1 项.*无截止日期.*第 2 项.*无截止日期/);
+  messages.push({ role: "assistant", content: prompt }, { role: "user", content: "？" });
+  const explanation = await reply(messages);
+  assert.match(explanation, /名称、状态和截止日期相同/);
+  assert.doesNotMatch(explanation, /〔/);
+  messages.push(
+    { role: "assistant", content: explanation },
+    { role: "user", content: "这两项差在哪儿" },
+  );
+  messages.push(
+    { role: "assistant", content: await reply(messages) },
+    { role: "user", content: "第二项" },
+  );
+  assert.deepEqual(tasks.list(), original);
+  assert.equal(await reply(messages), "已完成「交材料」。");
+  assert.deepEqual(tasks.list(), [original[0], { ...original[1], done: true }]);
+});
+
+test("假设和催答只能预演，明确确认后同时更新两条待办", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "todo-agent-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const tasks = createJsonTaskStore(join(temporary, "tasks.json"));
+  const completed = tasks.create("交材料", "2026-11-25");
+  tasks.update(completed.id, { done: true });
+  tasks.create("交材料", "2026-11-26");
+  tasks.create("交材料", "2026-11-27");
+  const initial = tasks.list();
+  const reply = createAgent(
+    tasks,
+    async () => ({
+      action: "reschedule_group",
+      title: "交材料",
+      expectedCount: 2,
+      dueDate: "day_after_tomorrow",
+      mode: "apply",
+    }),
+    () => new Date(2026, 10, 26, 12),
+  );
+  const messages: ChatMessage[] = [{ role: "user", content: "我要是两份都留到后天呢？" }];
+  const preview = await reply(messages);
+  assert.match(preview, /第 2、3 项.*当前清单未修改/);
+  assert.deepEqual(tasks.list(), initial);
+  messages.push({ role: "assistant", content: preview }, { role: "user", content: "请回答我" });
+  assert.equal(await reply(messages), preview);
+  assert.deepEqual(tasks.list(), initial);
+  messages.push(
+    { role: "assistant", content: preview },
+    { role: "user", content: "就把两条都改到后天" },
+  );
+  assert.match(await reply(messages), /已将第 2、3 项.*2026-11-28/);
+  assert.deepEqual(tasks.list(), [
+    initial[0],
+    ...initial.slice(1).map((task) => ({ ...task, dueDate: "2026-11-28" })),
+  ]);
+});
+
+test("普通同名新增先提示重复，单独新增需要明确说明", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "todo-agent-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const tasks = createJsonTaskStore(join(temporary, "tasks.json"));
+  const existing = tasks.create("寄样品", "2026-11-26");
+  const reply = createAgent(tasks, async () => ({
+    action: "create",
+    title: "寄样品",
+    another: true,
+  }));
+  const messages: ChatMessage[] = [{ role: "user", content: "我要寄样品" }];
+  const notice = await reply(messages);
+  assert.match(notice, /已有待办「寄样品」/);
+  assert.deepEqual(tasks.list(), [existing]);
+  messages.push({ role: "assistant", content: notice }, { role: "user", content: "再单独加一条" });
+  assert.match(await reply(messages), /已添加「寄样品」/);
+  assert.equal(tasks.list().length, 2);
+});
+
+test("提到过去的一次同名活动时拒绝把它当作当前任务完成", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "todo-agent-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const tasks = createJsonTaskStore(join(temporary, "tasks.json"));
+  const pending = tasks.create("开会", "2026-11-27");
+  const reply = createAgent(tasks, async () => ({ action: "complete", number: 1 }));
+  const answer = await reply([{ role: "user", content: "我昨天开了一个会" }]);
+  assert.match(answer, /清单未修改/);
+  assert.deepEqual(tasks.list(), [pending]);
+});
+
+test("混合安排把事件时刻和可能顺延日期写进清单并报告未执行的策略", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "todo-agent-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const tasks = createJsonTaskStore(join(temporary, "tasks.json"));
+  const previous = tasks.create("旧单据", "2026-11-24");
+  let calls = 0;
+  const reply = createAgent(
+    tasks,
+    async () => {
+      // 即使模型把过期策略错读成即时删除，执行器也不会调用删除工具。
+      if (++calls === 1) return { action: "delete", number: 1 };
+      return {
+        action: "capture_tasks",
+        items: [
+          { title: "开会", time: "09:00", dueDate: "tomorrow" },
+          { title: "开会", time: "15:00", dueDate: "day_after_tomorrow" },
+          { title: "审单", dueDate: "today", alternateDate: "tomorrow" },
+        ],
+        limits: ["reminder", "expiry"],
+        ambiguousReminderTime: true,
+      };
+    },
+    () => new Date(2026, 10, 26, 12),
+  );
+  assert.match(await reply([{ role: "user", content: "你是谁？" }]), /我是小明/);
+  const answer = await reply([
+    { role: "user", content: "记录一下两场会议，再记审单，提醒我，日期过了就删除。" },
+  ]);
+  assert.match(answer, /已添加 3 条[\s\S]*过期自动清理[\s\S]*提醒时间待确认/);
+  const stored = tasks.list();
+  assert.deepEqual(stored[0], previous);
+  assert.deepEqual(
+    stored
+      .slice(1)
+      .map(({ title, dueDate, eventTime, spanDays, autoExpire }) => [
+        title,
+        dueDate,
+        eventTime,
+        spanDays,
+        autoExpire,
+      ]),
+    [
+      ["开会", "2026-11-27", "09:00", undefined, true],
+      ["开会", "2026-11-28", "15:00", undefined, true],
+      ["审单", "2026-11-26", undefined, 1, true],
+    ],
+  );
+  assert.match(
+    await reply([{ role: "user", content: "如果不能自动提醒，就不要记检查报告。" }]),
+    /先不记录/,
+  );
+  assert.deepEqual(tasks.list(), stored);
+  assert.equal(calls, 2);
+});
+
+test("一条批量创建指令中有非法日期时整批保持原样", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "todo-agent-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const tasks = createJsonTaskStore(join(temporary, "tasks.json"));
+  const original = tasks.create("已经存在的任务");
+  const reply = createAgent(tasks, async () => ({
+    action: "create_many",
+    items: [{ title: "寄样品" }, { title: "交报告", dueDate: "2026-02-30" }],
+  }));
+  assert.match(await reply([{ role: "user", content: "记两项待办" }]), /清单未修改/);
+  assert.deepEqual(tasks.list(), [original]);
+});
+
+test("不再保留的事项移出清单；同名追问、找不到和要求保留时不改记录", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "todo-agent-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const tasks = createJsonTaskStore(join(temporary, "tasks.json"));
+  const reply = createAgent(tasks, async () => ({ action: "complete", number: 1 }));
+  const say = (content: string) => reply([{ role: "user", content }]);
+  const kept = tasks.create("留存发票");
+  tasks.create("订场地");
+  assert.match(await say("订场地这条不需要再留在清单里了。"), /已删除/);
+  assert.deepEqual(tasks.list(), [kept]);
+  assert.match(await say("安排午餐不用留了。"), /找不到/);
+  const other = tasks.create("留存发票");
+  assert.match(await say("留存发票不用留在待办里了。"), /还是/);
+  assert.match(await say("留存发票先别删。"), /保留/);
+  assert.deepEqual(tasks.list(), [kept, other]);
+});
+
+test("口语报完工时，模型兜底或误选无关任务都应指出没有匹配项", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "todo-agent-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const tasks = createJsonTaskStore(join(temporary, "tasks.json"));
+  const kept = tasks.create("交物业费");
+  for (const plan of [{ action: "help" }, { action: "complete", number: 1 }]) {
+    const reply = createAgent(tasks, async () => plan);
+    assert.match(await reply([{ role: "user", content: "投影仪修好了。" }]), /找不到/);
+    assert.deepEqual(tasks.list(), [kept]);
+  }
+});
+
+test("有两个明确操作时拒绝仅包含第一步的计划", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "todo-agent-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const tasks = createJsonTaskStore(join(temporary, "tasks.json"));
+  tasks.create("整理草稿");
+  const reply = createAgent(tasks, async () => ({ action: "complete", number: 1 }));
+  const result = await reply([
+    { role: "user", content: "把整理草稿标为完成，然后添加核对主文档。" },
+  ]);
+  assert.match(result, /清单未修改/);
+  assert.equal(tasks.list()[0].done, false);
+});
+
+test("组合计划的后续步骤失败时前一步也不落盘", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "todo-agent-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const tasks = createJsonTaskStore(join(temporary, "tasks.json"));
+  const original = tasks.createMany([{ title: "检查设备" }, { title: "检查设备" }]);
+  const reply = createAgent(tasks, async () => ({
+    action: "sequence",
+    steps: [
+      { action: "create", title: "发回执" },
+      { action: "complete", number: 1 },
+    ],
+  }));
+  const result = await reply([{ role: "user", content: "添加发回执，然后把检查设备标为完成。" }]);
+  assert.match(result, /第 2 步无法执行/);
+  assert.match(result, /清单未修改/);
+  assert.deepEqual(tasks.list(), original);
+});
+
+test("回答组合请求的澄清时仍需覆盖原有的全部操作", async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), "todo-agent-"));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const tasks = createJsonTaskStore(join(temporary, "tasks.json"));
+  const original = tasks.createMany([{ title: "取公司的快递" }, { title: "取家里的快递" }]);
+  const messages: ChatMessage[] = [{ role: "user", content: "把快递标成完成，然后加一条换电池。" }];
+  const reply = createAgent(tasks, async (input) =>
+    input.at(-1)?.content === "家里的"
+      ? { action: "complete", number: 2 }
+      : { action: "clarify", numbers: [1, 2] },
+  );
+  const clarification = await reply(messages);
+  assert.match(clarification, /清单未修改/);
+  messages.push({ role: "assistant", content: clarification }, { role: "user", content: "家里的" });
+  assert.match(await reply(messages), /清单未修改/);
+  assert.deepEqual(tasks.list(), original);
+});
+
+test("跨项目同名步骤用项目名澄清，保留项不能成为删除目标", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "venue-choice-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const keepFirst of [false, true]) {
+    const store = createJsonTaskStore(join(dir, String(keepFirst) + ".json"));
+    const parents = store.createMany([{ title: "排练" }, { title: "读书会" }]);
+    const children = store.createMany(parents.map((p) => ({ title: "订场地", parentId: p.id })));
+    const before = store.list();
+    const plans = [
+      { action: "delete", number: 3 },
+      { action: "delete", number: 3 },
+      { action: "delete", number: 4 },
+    ];
+    const agent = createAgent(store, async () => plans.shift());
+    const messages: ChatMessage[] = [{ role: "user", content: "场地不用订了" }];
+    const question = await agent(messages);
+    assert.match(question, /排练/);
+    assert.match(question, /读书会/);
+    assert.deepEqual(store.list(), before);
+    messages.push(
+      { role: "assistant", content: question },
+      {
+        role: "user",
+        content: keepFirst ? "排练保持不变，只取消读书会的" : "只取消读书会的，排练照旧",
+      },
+    );
+    assert.match(await agent(messages), /已删除/);
+    assert.equal(plans.length, 0);
+    assert.deepEqual(
+      store.list(),
+      before.filter((t) => t.id !== children[1].id),
+    );
+  }
+});

@@ -1,28 +1,161 @@
+import { randomUUID } from "node:crypto";
+import { traceScope } from "./trace.ts";
+import type { StreamFrame } from "../shared/trace.ts";
 import { resolve } from "node:path";
 import express, { type ErrorRequestHandler } from "express";
+import { z } from "zod";
 import { chatRequestSchema, type ChatMessage } from "../shared/chat.ts";
+import { ModelUnavailableError } from "./agent.ts";
+import { runTaskPlan } from "./task-harness.ts";
 import type { TaskStore } from "./task-store.ts";
 import { taskRouter } from "./tasks.ts";
+import { recordingPreferences } from "./preferences.ts";
+import { type Preferences, runWorkspaceCommand, workspaceCommand } from "./workspace-tools.ts";
 
 interface AppDependencies {
+  preferences?: Preferences;
   reply(messages: ChatMessage[]): Promise<string>;
   tasks: TaskStore;
+  workspace?: {
+    path: string;
+    open(directory: string): {
+      path: string;
+      tasks: TaskStore;
+      reply: AppDependencies["reply"];
+      preferences?: Preferences;
+    };
+  };
 }
 
-export function createApp({ reply, tasks }: AppDependencies) {
+const workspaceInput = z.strictObject({ directory: z.string().trim().min(1).max(4096).nullable() });
+
+export function createApp({
+  reply,
+  tasks,
+  workspace,
+  preferences = recordingPreferences(),
+}: AppDependencies) {
   const app = express();
   app.use(express.json({ limit: "1mb" }));
+  const defaults = { reply, tasks, preferences, router: taskRouter(tasks) };
+  const selected = new Map<string, typeof defaults>();
+  const workspaceIds = new Map<string, string>();
+
+  if (workspace) {
+    app.use("/api", (req, res, next) => {
+      const origin = req.get("origin");
+      if (
+        !["localhost", "127.0.0.1"].includes(req.hostname) ||
+        (origin && origin !== req.protocol + "://" + req.get("host"))
+      ) {
+        return res.status(403).json({ error: "请在本机小明页面访问接口。" });
+      }
+      next();
+    });
+    app.post("/api/workspace", (req, res) => {
+      const input = workspaceInput.safeParse(req.body);
+      if (!req.is("application/json") || !input.success) {
+        return res.status(400).json({ error: "请提供工作区目录。" });
+      }
+      if (input.data.directory === null) {
+        return res.json({ id: "default", path: workspace.path });
+      }
+      try {
+        const opened = workspace.open(input.data.directory);
+        let id = workspaceIds.get(opened.path);
+        if (!id) {
+          id = randomUUID();
+          workspaceIds.set(opened.path, id);
+          selected.set(id, {
+            preferences: opened.preferences ?? recordingPreferences(),
+            reply: opened.reply,
+            tasks: opened.tasks,
+            router: taskRouter(opened.tasks),
+          });
+        }
+        return res.json({ id, path: opened.path });
+      } catch (error) {
+        return res.status(400).json({
+          error: error instanceof Error ? error.message : "无法打开所选工作区。",
+        });
+      }
+    });
+  }
+
+  app.use(
+    ["/api/chat", "/api/tasks", "/api/tool-plan", "/api/workspace-tool"],
+    (req, res, next) => {
+      const id = req.get("x-todo-workspace");
+      const scope = !id || id === "default" ? defaults : selected.get(id);
+      if (!scope) return res.status(409).json({ error: "工作区会话已失效，请重新选择工作区。" });
+      res.locals.scope = scope;
+      next();
+    },
+  );
 
   app.post("/api/chat", async (req, res) => {
     const input = chatRequestSchema.safeParse(req.body);
     if (!input.success) {
       return res.status(400).json({ error: "请提供对话记录，并以用户消息结尾。" });
     }
-    const answer = await reply(input.data.messages);
+    const scope = res.locals.scope as typeof defaults;
+    if (req.get("accept")?.includes("application/x-ndjson")) {
+      res.set({
+        "Content-Type": "application/x-ndjson; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Accel-Buffering": "no",
+      });
+      res.flushHeaders();
+      const send = (event: StreamFrame) => {
+        if (!res.destroyed) res.write(JSON.stringify(event) + "\n");
+      };
+      try {
+        const reply = await traceScope.run(send, () => scope.reply(input.data.messages));
+        send({ type: "answer", reply });
+      } catch (error) {
+        send({
+          type: "error",
+          message:
+            error instanceof ModelUnavailableError
+              ? error.message
+              : "处理失败，请刷新清单核对状态。",
+        });
+      }
+      res.end();
+      return;
+    }
+    const answer = await scope.reply(input.data.messages);
     res.json({ reply: answer });
   });
 
-  app.use("/api/tasks", taskRouter(tasks));
+  app.post("/api/tool-plan", (req, res) => {
+    const scope = res.locals.scope as typeof defaults;
+    res.json(runTaskPlan(scope.tasks, req.body));
+  });
+  app.post("/api/workspace-tool", (req, res) => {
+    const parsed = workspaceCommand.safeParse(req.body);
+    const executionId = randomUUID();
+    if (!parsed.success)
+      return res.status(400).json({
+        executionId,
+        status: "error",
+        committed: false,
+        error: { code: "INVALID_ARGUMENTS", message: "工作区工具参数不符合定义。" },
+      });
+    const scope = res.locals.scope as typeof defaults;
+    const data = runWorkspaceCommand(scope.preferences, parsed.data);
+    return res.json({
+      executionId,
+      status: "ok",
+      verified: true,
+      steps: [{ tool: parsed.data.action, ...data }],
+    });
+  });
+
+  app.use("/api/tasks", (req, res, next) => {
+    const scope = res.locals.scope as typeof defaults;
+    scope.router(req, res, next);
+  });
   app.use("/api", (_req, res) => res.status(404).json({ error: "接口不存在。" }));
   app.use(handleApiError);
 
@@ -32,6 +165,9 @@ export function createApp({ reply, tasks }: AppDependencies) {
 }
 
 const handleApiError: ErrorRequestHandler = (error, _req, res, _next) => {
+  if (error instanceof ModelUnavailableError) {
+    return res.status(503).json({ error: error.message });
+  }
   if (error.type === "entity.parse.failed") {
     return res.status(400).json({ error: "请求需要使用有效的 JSON。" });
   }

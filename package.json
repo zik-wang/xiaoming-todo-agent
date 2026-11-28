@@ -9,6 +9,10 @@
     "start": "node --env-file-if-exists=.env server/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --test server/*.test.ts",
+    "eval": "node --env-file-if-exists=.env server/evaluate.ts",
+    "eval:ordinary": "node server/evaluate-ordinary.ts",
+    "mcp": "node server/mcp.ts",
+    "verify": "npm test && npm run typecheck && npm run lint && npm run build",
     "fmt": "oxfmt --write .",
     "fmt:check": "oxfmt --check .",
     "lint": "oxlint .",
@@ -16,6 +20,7 @@
     "predev": "npm run build"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "express": "^5.3.0",
     "openai": "^7.64.0",
     "react": "^19.3.1",

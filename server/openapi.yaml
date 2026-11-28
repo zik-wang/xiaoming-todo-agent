@@ -30,6 +30,9 @@ paths:
               required: [title]
               properties:
                 title: { $ref: "#/components/schemas/Title" }
+                priority: { type: string, enum: [高, 中, 低] }
+                effort: { type: string, enum: [小, 中, 大] }
+                dueDate: { type: string, format: date }
       responses:
         "201":
           description: 新建的任务
@@ -45,7 +48,7 @@ paths:
         schema: { type: string }
     patch:
       operationId: updateTask
-      summary: 修改标题或完成状态
+      summary: 修改标题、完成状态或截止日期
       requestBody:
         required: true
         content:
@@ -57,6 +60,12 @@ paths:
               properties:
                 title: { $ref: "#/components/schemas/Title" }
                 done: { type: boolean }
+                priority: { type: string, enum: [高, 中, 低] }
+                effort: { type: string, enum: [小, 中, 大] }
+                dueDate:
+                  type: [string, "null"]
+                  format: date
+                  description: null 清除截止日期
       responses:
         "200":
           description: 更新后的任务
@@ -84,8 +93,12 @@ components:
       required: [id, title, done]
       properties:
         id: { type: string, format: uuid }
+        parentId: { type: string, description: 父任务 ID }
+        priority: { type: string, enum: [高, 中, 低] }
+        effort: { type: string, enum: [小, 中, 大] }
         title: { $ref: "#/components/schemas/Title" }
         done: { type: boolean }
+        dueDate: { type: string, format: date }
     Error:
       type: object
       required: [error]

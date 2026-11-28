@@ -1,15 +1,69 @@
-import { useEffect, useRef } from "react";
+import { Fragment, useEffect, useRef } from "react";
+import type { TraceEvent } from "../shared/trace.ts";
 import type { ChatMessage } from "../shared/chat.ts";
 
-const examplePrompts = ["提醒我买牛奶", "看看我的待办"];
+const examplePrompts = [
+  "帮我记两件事，今天整理会议纪要，明天给供应商回邮件",
+  "今天有哪些到期？",
+  "看看我的待办",
+];
+
+function visibleMessage(message: ChatMessage) {
+  if (message.role !== "assistant") return message.content;
+  return message.content
+    .split("\n")
+    .map((line) => {
+      const isTaskDisplay =
+        /^(?:第 \d+ 步 · )?(?:· |\d+\. (?:待办|已完成) · |(?:已添加|已更新|已有待办)「)|你指的是第 \d+ 项「/.test(
+          line,
+        );
+      return isTaskDisplay ? line.replace(/[ ]?〔[a-f0-9]{12}(?::recent)?〕/g, "") : line;
+    })
+    .join("\n");
+}
 
 interface ChatHistoryProps {
+  traces: Record<number, TraceEvent[]>;
   messages: ChatMessage[];
   pending: boolean;
   onSelectPrompt: (prompt: string) => void;
 }
 
-export function ChatHistory({ messages, pending, onSelectPrompt }: ChatHistoryProps) {
+export function ProcessTrace({
+  events,
+  active = false,
+}: {
+  events: TraceEvent[];
+  active?: boolean;
+}) {
+  const details = useRef<HTMLDetailsElement>(null);
+  const visible = events.length > 0;
+  useEffect(() => {
+    if (details.current) details.current.open = active;
+  }, [active, visible]);
+  if (!events.length) return null;
+  return (
+    <details ref={details} className="process-trace" aria-live="off">
+      <summary>{active ? "正在处理" : "查看处理过程"}</summary>
+      {events.map((e, i) =>
+        e.type === "thinking" ? (
+          <div key={i}>
+            <small>模型思考</small>
+            <div className="thinking-text">{e.text}</div>
+          </div>
+        ) : e.type === "phase" ? (
+          <strong key={i}>{e.label}</strong>
+        ) : (
+          <div key={i}>
+            <code>{e.name}</code>
+            <div>{e.detail}</div>
+          </div>
+        ),
+      )}
+    </details>
+  );
+}
+export function ChatHistory({ messages, pending, traces, onSelectPrompt }: ChatHistoryProps) {
   const viewport = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
@@ -34,12 +88,20 @@ export function ChatHistory({ messages, pending, onSelectPrompt }: ChatHistoryPr
       ) : (
         <div className="thread" role="log" aria-label="对话记录" aria-live="polite">
           {messages.map((message, index) => (
-            <div key={index} className={`message ${message.role}`}>
-              <small>{message.role === "user" ? "你" : "小明智能体"}</small>
-              <div>{message.content}</div>
-            </div>
+            <Fragment key={index}>
+              {message.role === "assistant" && <ProcessTrace events={traces[index] ?? []} />}
+              <div className={`message ${message.role}`}>
+                <small>{message.role === "user" ? "你" : "小明智能体"}</small>
+                <div>{visibleMessage(message)}</div>
+              </div>
+            </Fragment>
           ))}
-          {pending && <p role="status">正在回复…</p>}
+          {pending && (
+            <>
+              <ProcessTrace events={traces[messages.length] ?? []} active />
+              <p role="status">正在回复…</p>
+            </>
+          )}
         </div>
       )}
     </div>
