@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef } from "react";
 import type { TraceEvent } from "../shared/trace.ts";
 import type { ChatMessage } from "../shared/chat.ts";
+import { readShiftQuestion } from "../shared/shift-question.ts";
 
 const examplePrompts = [
   "帮我记两件事，今天整理会议纪要，明天给供应商回邮件",
@@ -10,6 +11,7 @@ const examplePrompts = [
 
 function visibleMessage(message: ChatMessage) {
   if (message.role !== "assistant") return message.content;
+  if (readShiftQuestion(message.content)) return message.content.replace(/ 〔[a-f0-9]{12}〕$/u, "");
   return message.content
     .split("\n")
     .map((line) => {
@@ -93,6 +95,9 @@ export function ChatHistory({ messages, pending, traces, onSelectPrompt }: ChatH
               <div className={`message ${message.role}`}>
                 <small>{message.role === "user" ? "你" : "小明智能体"}</small>
                 <div>{visibleMessage(message)}</div>
+                {message.role === "assistant" && index === messages.length - 1 && !pending && (
+                  <OriginalTimeChoices content={message.content} onSelect={onSelectPrompt} />
+                )}
               </div>
             </Fragment>
           ))}
@@ -104,6 +109,26 @@ export function ChatHistory({ messages, pending, traces, onSelectPrompt }: ChatH
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+function OriginalTimeChoices({
+  content,
+  onSelect,
+}: {
+  content: string;
+  onSelect: (time: string) => void;
+}) {
+  const question = readShiftQuestion(content);
+  if (!question) return null;
+  return (
+    <div className="original-time-choices" role="group" aria-label="选择原定时间">
+      {question.choices.map((time) => (
+        <button key={time} type="button" onClick={() => onSelect(time)}>
+          {time}
+        </button>
+      ))}
     </div>
   );
 }

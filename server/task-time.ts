@@ -1,10 +1,15 @@
 import { localMinute } from "../shared/task-time.ts";
 export const dayParts = ["凌晨", "上午", "中午", "下午", "晚上"] as const;
 const numberWord = "(?:\\d+(?:\\.\\d+)?|[零一二两三四五六七八九十百]+)";
-const durationWord = "(半|" + numberWord + "(?:个?半)?)\\s*(?:个)?(小时|分钟|刻钟)";
-const fromNow = new RegExp(durationWord + "(?:以|之)?后", "u");
+const quantity = "半|" + numberWord + "(?:个?半)?";
+const unit = "小时|分钟?|刻钟";
+const durationPart = "(" + quantity + ")\\s*个?(" + unit + ")";
+const durationWord = "(?:" + quantity + ")\\s*个?(?:" + unit + ")";
+const fullDuration = "(" + durationWord + "(?:\\s*(?:又|加上|加|零)?\\s*" + durationWord + ")*)";
+const fromNow = new RegExp(fullDuration + "(?:以|之)?后", "u");
 const moveBy = new RegExp(
-  "(推迟|延后|延迟|顺延|往后挪|往后推|再晚|提前|往前挪)\\s*" + durationWord,
+  "(推迟|延后|延迟|顺延|往后挪|往后推|往后移|向后推|向后挪|后移|再晚|提前|往前挪)\\s*" +
+    fullDuration,
   "u",
 );
 export function spokenNumber(text: string): number {
@@ -20,7 +25,13 @@ export function spokenNumber(text: string): number {
       return (a ? spokenNumber(a) : 1) * n + (b ? spokenNumber(b.replace(/^零/u, "") || "零") : 0);
     }
   }
-  return digits.indexOf(value);
+  return [...value].reduce((total, char) => total * 10 + digits.indexOf(char), 0);
+}
+function durationMinutes(text: string) {
+  return Array.from(text.matchAll(new RegExp(durationPart, "gu"))).reduce(
+    (sum, [, amount, unit]) => sum + minutes(amount, unit),
+    0,
+  );
 }
 function minutes(amount: string, unit: string) {
   const n =
@@ -36,11 +47,39 @@ export function requestedShift(text: string) {
     .map((c) => moveBy.exec(c))
     .filter((m) => m !== null);
   if (moves.length !== 1) return;
-  const [, verb, n, unit] = moves[0];
-  return minutes(n, unit) * (/前/u.test(verb) ? -1 : 1);
+  const [, verb, duration] = moves[0];
+  return durationMinutes(duration) * (/前/u.test(verb) ? -1 : 1);
 }
 export function plusMinutes(base: Date, offset: number) {
   return localMinute(new Date(base.getTime() + offset * 60000));
+}
+
+// An answer supplies the old clock time. Only accept a single, affirmative answer.
+export function originalClock(answer: string, fallbackPeriod: string) {
+  const match =
+    /^(?:(?:嗯|好)[，, ]*)?(?:就按|就|从|按|原来是?|原定(?:时间)?是?|本来是?|本来定(?:在|的)?|之前是?)?\s*(今天|明天|后天)?\s*(上午|早上|中午|下午|晚上|凌晨)?\s*(\d{1,2}|[零一二两三四五六七八九十]+)(?:[:：](\d{2})|点(?:钟)?(半|一刻|三刻|[零一二两三四五六七八九十\d]+分?)?)(?:整)?\s*(?:开始算|起算|开始|算起)?[吧啊呀]?(?:[，, ]*按刚才的时长推)?[。！!\s]*$/u.exec(
+      answer.trim(),
+    );
+  if (!match) return;
+  const [, day, statedPeriod, hour, colonMinute, fraction] = match;
+  let h = spokenNumber(hour);
+  const m = colonMinute
+    ? Number(colonMinute)
+    : fraction === "半"
+      ? 30
+      : fraction === "一刻"
+        ? 15
+        : fraction === "三刻"
+          ? 45
+          : fraction
+            ? spokenNumber(fraction.replace(/分$/u, ""))
+            : 0;
+  const period = statedPeriod || (!colonMinute ? fallbackPeriod : "");
+  if (h > 23 || m > 59 || h < 0 || m < 0 || (!colonMinute && h <= 12 && period === "时段未定"))
+    return;
+  if (h < 12 && (/下午|晚上/u.test(period) || (period === "中午" && h < 6))) h += 12;
+  if (h === 12 && period === "凌晨") h = 0;
+  return { day, time: String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0") };
 }
 export type DayPart = (typeof dayParts)[number];
 
@@ -95,7 +134,7 @@ export function bindPeriods(items: Schedule[], source: string, now: Date) {
       matches[0]?.score && matches[0].score !== matches[1]?.score ? matches[0].clause : undefined;
     const relative = clause && !/提醒|通知/u.test(clause.text) && fromNow.exec(clause.text);
     if (relative) {
-      const [date, time] = plusMinutes(now, minutes(relative[1], relative[2])).split("T");
+      const [date, time] = plusMinutes(now, durationMinutes(relative[1])).split("T");
       item.dueDate = date;
       item.eventTime = time;
     }

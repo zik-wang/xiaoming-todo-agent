@@ -25,6 +25,7 @@ export async function requestReply(
   messages: ChatMessage[],
   workspaceId: string,
   onEvent?: (e: TraceEvent) => void,
+  conversationId?: string,
 ): Promise<string> {
   const response = await fetch("/api/chat", {
     method: "POST",
@@ -32,8 +33,11 @@ export async function requestReply(
       "Content-Type": "application/json",
       "X-Todo-Workspace": workspaceId,
       Accept: onEvent ? "application/x-ndjson" : "application/json",
+      ...(conversationId
+        ? { "X-Todo-Conversation": conversationId, "X-Todo-Revision": String(messages.length - 1) }
+        : {}),
     },
-    body: JSON.stringify({ messages }),
+    body: JSON.stringify({ messages: conversationId ? messages.slice(-1) : messages }),
   });
   if (
     response.ok &&

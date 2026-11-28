@@ -1,6 +1,13 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { bindPeriods, requestedShift, plusMinutes, spokenNumber } from "./task-time.ts";
+import {
+  bindPeriods,
+  requestedShift,
+  plusMinutes,
+  spokenNumber,
+  originalClock,
+} from "./task-time.ts";
+import { readShiftQuestion, shiftQuestion } from "../shared/shift-question.ts";
 import { taskTimeLabel, remainingTime, estimatedStart, localMinute } from "../shared/task-time.ts";
 import { emitTrace } from "./trace.ts";
 import {
@@ -397,8 +404,13 @@ function shiftReceipt(messages: ChatMessage[]) {
     const answer = messages[i],
       input = messages[i - 1];
     if (answer.role !== "assistant" || input.role !== "user") break;
-    const ref = mutationRef(answer.content),
-      offset = requestedShift(input.content);
+    const ref = mutationRef(answer.content);
+    const pending = readShiftQuestion(messages[i - 2]?.content ?? "");
+    const offset =
+      requestedShift(input.content) ??
+      (pending?.ref === ref && pending && originalClock(input.content, pending.period)
+        ? pending.offset
+        : undefined);
     if (answer.content.startsWith("已更新「") && ref && offset !== undefined)
       return { ref, offset, text: answer.content, request: input.content };
     if (
@@ -1019,6 +1031,96 @@ priority 取高、中、低，effort 取小、中、大，创建和 update 均�
     // pass through the same guarded execution and receipt path as model plans.
     const discard = !readOnly && !compoundRequest ? discardTarget(request) : undefined;
     let command: Command | undefined;
+    let confirmedBase: string | undefined;
+    const pendingShift = readShiftQuestion(lastReply);
+    const directOffset = requestedShift(request);
+    const answerClock = pendingShift && originalClock(request, pendingShift.period);
+    if (pendingShift && answerClock) {
+      const target = snapshot.find((t) => t.ref === pendingShift.ref);
+      if (
+        !target ||
+        target.done ||
+        displayTitle(target.title) !== pendingShift.title ||
+        target.dueDate !== pendingShift.date ||
+        (target.dayPart ?? "时段未定") !== pendingShift.period ||
+        target.eventTime ||
+        target.periodEstimated
+      )
+        return "这条待办已发生变化，请查看最新安排后再改期。";
+      if (
+        answerClock.day &&
+        localDate(now, ["今天", "明天", "后天"].indexOf(answerClock.day)) !== pendingShift.date
+      )
+        return lastReply;
+      confirmedBase = pendingShift.date + "T" + answerClock.time;
+      command = { action: "update", number: target.number, eventTime: answerClock.time };
+    } else if (
+      pendingShift &&
+      /^(?:先)?(?:不改了?|算了|取消(?:改期)?|保持原样)[。！!]*$/u.test(request)
+    ) {
+      return "已取消这次改期。";
+    }
+    // A relative shift doesn't require the planner to invent an eventTime to
+    // express an update. Resolve the target first, then ask for the missing base.
+    const needsBase = (t: (typeof snapshot)[number]) =>
+      !t.done && !!t.dueDate && t.dueDate !== today && !t.eventTime && !estimatedStart(t);
+    if (
+      !command &&
+      directOffset !== undefined &&
+      !readOnly &&
+      !compoundRequest &&
+      !/[？?]|要不要|能不能|如果|假设|几条|一起|全部|都推|都往/u.test(request) &&
+      snapshot.some(needsBase)
+    ) {
+      const active = snapshot.filter((t) => !t.done);
+      const clause = positive.find((c) => requestedShift(c) !== undefined) ?? "";
+      const subject = clause
+        .match(/^(?:把|将|帮我把)?(.+?)(?:推迟|延后|顺延|提前|往后挪|往后推)/u)?.[1]
+        .trim()
+        .replace(/(?:这件事|的事|这项)?(?:得|需要|要)?$/u, "");
+      const named = active.filter(
+        (t) =>
+          clause.includes(t.title) ||
+          (!!subject && subject.length >= 2 && t.title.includes(subject)),
+      );
+      let targets = named;
+      if (!named.length) {
+        const response = await plan(
+          [
+            {
+              role: "system",
+              content:
+                '这一步只定位改期目标。调用 todo_action 并固定填写 {"action":"clarify","numbers":[编号]}。即使唯一也用 clarify，numbers 放一个编号。名称简写按语义匹配，同名且不确定列出候选，未找到填空数组。保留不动的事项排除。清单：' +
+                JSON.stringify(
+                  active.map((t) => ({ number: t.number, title: t.title, date: t.dueDate })),
+                ),
+            },
+            ...messages,
+          ],
+          AbortSignal.timeout(20000),
+        ).catch(() => undefined);
+        const parsed = z
+          .union([
+            z.object({ numbers: z.array(taskNumber) }),
+            z.object({ action: z.literal("update"), number: taskNumber }),
+          ])
+          .safeParse(response);
+        if (parsed.success) {
+          const numbers = "numbers" in parsed.data ? parsed.data.numbers : [parsed.data.number];
+          targets = active.filter((t) => numbers.includes(t.number));
+        }
+      }
+      if (targets.length > 1) return clarify(targets);
+      const target = targets[0];
+      if (target && needsBase(target))
+        return shiftQuestion(
+          displayTitle(target.title),
+          target.dueDate!,
+          target.dayPart,
+          directOffset,
+          target.ref,
+        );
+    }
     if (discard) {
       const exact = taskGroup(snapshot, discard, "all");
       const matches = exact.length
@@ -1626,7 +1728,12 @@ priority 取高、中、低，effort 取小、中、大，创建和 update 均�
         if (sameTitle.length > 1) return clarify(sameTitle);
         selected = sameTitle[0];
       }
-      if (ordinal === undefined && reference !== "recent" && sameTitle.length > 1) {
+      if (
+        !confirmedBase &&
+        ordinal === undefined &&
+        reference !== "recent" &&
+        sameTitle.length > 1
+      ) {
         const question = clarify(sameTitle);
         return compound
           ? "第 " + (index + 1) + " 步无法执行。" + question + "本轮清单未修改。"
@@ -1635,7 +1742,9 @@ priority 取高、中、低，effort 取小、中、大，创建和 update 均�
       guardedTitles.set(selected.id, selected.title);
       const offset =
         action === "update" && operations.length === 1 && !readOnly
-          ? requestedShift(request)
+          ? confirmedBase
+            ? pendingShift?.offset
+            : directOffset
           : undefined;
       if (offset !== undefined && action === "update") {
         const current = tasks.list().find((t) => t.id === selected.id);
@@ -1651,21 +1760,25 @@ priority 取高、中、低，effort 取小、中、大，创建和 update 均�
         const scheduled = selected.eventTime
           ? date + "T" + selected.eventTime
           : estimatedStart(selected);
-        if (!scheduled && date !== today)
-          return (
-            "「" +
-            displayTitle(selected.title) +
-            "」在 " +
-            date +
-            " 只有时段。请告诉我从几点开始计算。"
+        if (!confirmedBase && !scheduled && date !== today)
+          return shiftQuestion(
+            displayTitle(selected.title),
+            date,
+            selected.dayPart,
+            offset,
+            selected.ref,
           );
-        const base = scheduled ?? localMinute(now),
+        const base = confirmedBase ?? scheduled ?? localMinute(now),
           target = plusMinutes(new Date(base), offset);
         const delta =
           Math.abs(offset) % 60 === 0 ? Math.abs(offset) / 60 + "小时" : Math.abs(offset) + "分钟";
         shiftExplanations.set(
           index,
-          (scheduled ? "原定时间 " : "原来只有时段，按发送时刻 ") +
+          (confirmedBase
+            ? "你确认的原定时间 "
+            : scheduled
+              ? "原定时间 "
+              : "原来只有时段，按发送时刻 ") +
             base.replace("T", " ") +
             (offset < 0 ? " 减 " : " 加 ") +
             delta +

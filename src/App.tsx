@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import type { Conversation, ConversationSummary } from "../shared/conversation.ts";
 import type { ChatMessage } from "../shared/chat.ts";
 import { requestReply, requestWorkspace, type WorkspaceSelection } from "./chat-client.ts";
 import { ChatHistory, ProcessTrace } from "./ChatHistory.tsx";
@@ -129,14 +130,97 @@ export default function App() {
           </div>
         </main>
       )}
-      {workspace && (
-        <ChatWorkspace key={workspace.id} workspaceId={workspace.id} hidden={choosing} />
-      )}
+      {workspace && <ChatWorkspace key={workspace.path} workspace={workspace} hidden={choosing} />}
     </div>
   );
 }
 
-function ChatWorkspace({ workspaceId, hidden }: { workspaceId: string; hidden: boolean }) {
+function ChatWorkspace({ workspace, hidden }: { workspace: WorkspaceSelection; hidden: boolean }) {
+  const selectionKey = "xiaoming-conversation:" + workspace.path;
+  const [selected, setSelected] = useState(
+    () => sessionStorage.getItem(selectionKey) || crypto.randomUUID(),
+  );
+  const [list, setList] = useState<ConversationSummary[]>([]);
+  const [error, setError] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const refresh = useCallback(async () => {
+    try {
+      const response = await fetch("/api/conversations", {
+        headers: { "X-Todo-Workspace": workspace.id },
+      });
+      if (!response.ok) throw Error();
+      setList(await response.json());
+      setError("");
+    } catch {
+      setError("会话列表加载失败。");
+    }
+  }, [workspace.id]);
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+  useEffect(() => {
+    sessionStorage.setItem(selectionKey, selected);
+  }, [selected, selectionKey]);
+  function choose(id: string) {
+    setSelected(id);
+    setExpanded(false);
+  }
+  const onSaved = useCallback(() => {
+    void refresh();
+    setRevision((n) => n + 1);
+  }, [refresh]);
+  const entries = list.some((chat) => chat.id === selected)
+    ? list
+    : [{ id: selected, title: "当前对话" }, ...list];
+  return (
+    <div className="workspace" hidden={hidden}>
+      <nav className={"conversation-nav" + (expanded ? " expanded" : "")} aria-label="对话历史">
+        <div className="conversation-actions">
+          <strong>对话</strong>
+          <button
+            className="history-toggle"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+          >
+            会话列表
+          </button>
+          <button onClick={() => choose(crypto.randomUUID())}>新对话</button>
+        </div>
+        {error && <button onClick={refresh}>{error} 重试</button>}
+        <div className="conversation-list">
+          {entries.map((chat) => (
+            <button
+              key={chat.id}
+              title={chat.title}
+              aria-current={chat.id === selected ? "page" : undefined}
+              onClick={() => choose(chat.id)}
+            >
+              {chat.title}
+            </button>
+          ))}
+        </div>
+      </nav>
+      <ConversationPane
+        key={selected}
+        workspaceId={workspace.id}
+        conversationId={selected}
+        onSaved={onSaved}
+      />
+      <TaskPanel revision={revision} workspaceId={workspace.id} />
+    </div>
+  );
+}
+
+function ConversationPane({
+  workspaceId,
+  conversationId,
+  onSaved,
+}: {
+  workspaceId: string;
+  conversationId: string;
+  onSaved: () => void;
+}) {
   const [traces, setTraces] = useState<Record<number, import("../shared/trace.ts").TraceEvent[]>>(
     {},
   );
@@ -144,12 +228,51 @@ function ChatWorkspace({ workspaceId, hidden }: { workspaceId: string; hidden: b
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const [taskRevision, setTaskRevision] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [reload, setReload] = useState(0);
   const input = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function load() {
+      try {
+        const response = await fetch("/api/conversations/" + conversationId, {
+          signal: controller.signal,
+          headers: { "X-Todo-Workspace": workspaceId },
+        });
+        if (response.status === 404) {
+          setLoading(false);
+          return;
+        }
+        if (!response.ok) throw Error();
+        const chat: Conversation = await response.json();
+        if (controller.signal.aborted) return;
+        setMessages(chat.messages);
+        setTraces(chat.traces);
+        setPending(chat.pending);
+        setLoading(false);
+        if (chat.pending) timer = setTimeout(load, 800);
+        else onSaved();
+      } catch {
+        if (!controller.signal.aborted) {
+          setLoadError(true);
+          setLoading(false);
+        }
+      }
+    }
+    setLoading(true);
+    setLoadError(false);
+    void load();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [workspaceId, conversationId, onSaved, reload]);
 
   async function send(text: string) {
     const content = text.trim();
-    if (!content || pending) return;
+    if (!content || pending || loading || loadError) return;
     const outgoing: ChatMessage[] = [...messages, { role: "user", content }];
     setMessages(outgoing);
     setDraft("");
@@ -157,68 +280,80 @@ function ChatWorkspace({ workspaceId, hidden }: { workspaceId: string; hidden: b
     setTraces((old) => ({ ...old, [outgoing.length]: [] }));
     setError("");
     try {
-      const answer = await requestReply(outgoing, workspaceId, (event) =>
-        setTraces((old) => {
-          const events = [...(old[outgoing.length] ?? [])];
-          const last = events.at(-1);
-          if (last?.type === "thinking" && event.type === "thinking")
-            events[events.length - 1] = { type: "thinking", text: last.text + event.text };
-          else events.push(event);
-          return { ...old, [outgoing.length]: events };
-        }),
+      const answer = await requestReply(
+        outgoing,
+        workspaceId,
+        (event) =>
+          setTraces((old) => {
+            const events = [...(old[outgoing.length] ?? [])];
+            const last = events.at(-1);
+            if (last?.type === "thinking" && event.type === "thinking")
+              events[events.length - 1] = { type: "thinking", text: last.text + event.text };
+            else events.push(event);
+            return { ...old, [outgoing.length]: events };
+          }),
+        conversationId,
       );
       setMessages([...outgoing, { role: "assistant", content: answer }]);
     } catch (cause) {
       setMessages(messages);
       setDraft(text);
       setError(cause instanceof Error ? `发送失败：${cause.message}` : "发送失败，请重试。");
+      setReload((n) => n + 1);
     } finally {
-      setTaskRevision((value) => value + 1);
+      onSaved();
       setPending(false);
       requestAnimationFrame(() => input.current?.focus());
     }
   }
 
   return (
-    <div className="workspace" hidden={hidden}>
-      <main>
+    <main>
+      {loading ? (
+        <p role="status">正在读取对话…</p>
+      ) : loadError ? (
+        <button onClick={() => setReload((n) => n + 1)}>对话读取失败，点击重试</button>
+      ) : (
         <ChatHistory messages={messages} pending={pending} traces={traces} onSelectPrompt={send} />
-        <div className="compose">
-          {error && <ProcessTrace events={traces[messages.length + 1] ?? []} />}
-          {error && (
-            <p className="error" role="alert">
-              {error}
-            </p>
-          )}
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              void send(draft);
+      )}
+      <div className="compose">
+        {error && <ProcessTrace events={traces[messages.length + 1] ?? []} />}
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            void send(draft);
+          }}
+        >
+          <textarea
+            aria-label="消息"
+            ref={input}
+            placeholder="输入消息…"
+            rows={2}
+            value={draft}
+            readOnly={pending || loading || loadError}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (isSendShortcut(event)) {
+                event.preventDefault();
+                void send(draft);
+              }
             }}
+          />
+          <button
+            className="send"
+            disabled={pending || loading || loadError || !draft.trim()}
+            aria-label="发送消息"
           >
-            <textarea
-              aria-label="消息"
-              ref={input}
-              placeholder="输入消息…"
-              rows={2}
-              value={draft}
-              readOnly={pending}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (isSendShortcut(event)) {
-                  event.preventDefault();
-                  void send(draft);
-                }
-              }}
-            />
-            <button className="send" disabled={pending || !draft.trim()} aria-label="发送消息">
-              ↑
-            </button>
-          </form>
-          <small>Enter 发送 · Shift + Enter 换行</small>
-        </div>
-      </main>
-      <TaskPanel revision={taskRevision} workspaceId={workspaceId} />
-    </div>
+            ↑
+          </button>
+        </form>
+        <small>Enter 发送 · Shift + Enter 换行</small>
+      </div>
+    </main>
   );
 }

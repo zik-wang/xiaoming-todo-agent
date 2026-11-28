@@ -63,7 +63,79 @@ main {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(260px, 28vw, 360px);
+  grid-template-columns: clamp(158px, 16vw, 232px) minmax(0, 1fr) clamp(240px, 25vw, 360px);
+}
+.conversation-nav {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 10px;
+  background: #f4f6fa;
+  border-right: 1px solid #dce3ed;
+}
+.conversation-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: space-between;
+}
+.conversation-nav button {
+  color: #253754;
+  border: 1px solid #d9e0ea;
+  border-radius: 8px;
+  background: white;
+  padding: 6px 9px;
+  min-height: 44px;
+}
+.conversation-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+}
+.conversation-list button {
+  text-align: left;
+  background: transparent;
+  border-color: transparent;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.conversation-list button[aria-current="page"] {
+  background: #e3ebff;
+  border-color: #c6d5fa;
+  color: #183f90;
+}
+.history-toggle {
+  display: none;
+}
+@media (max-width: 900px) {
+  .workspace {
+    grid-template-columns: minmax(0, 1fr) minmax(230px, 30%);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .conversation-nav {
+    grid-column: 1/-1;
+    grid-row: 1;
+    padding: 4px 12px;
+    border-bottom: 1px solid #dce3ed;
+    gap: 0;
+  }
+  .conversation-actions strong {
+    margin-right: auto;
+  }
+  .history-toggle {
+    display: block;
+  }
+  .conversation-list {
+    display: none;
+  }
+  .expanded .conversation-list {
+    display: flex;
+    max-height: 24dvh;
+  }
 }
 .workspace[hidden] {
   display: none;
@@ -238,10 +310,10 @@ main {
 @media (max-width: 700px) {
   .workspace {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
   }
   .task-panel {
-    grid-row: 1;
+    grid-row: 2;
     max-height: 32dvh;
     border-left: 0;
     border-bottom: 1px solid #e3e6ed;
@@ -333,6 +405,26 @@ h1 {
 .user {
   justify-self: end;
 }
+.message .original-time-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.original-time-choices button {
+  min-height: 44px;
+  padding: 4px 15px;
+  color: #234895;
+  background: white;
+  border: 1px solid #b6c6ea;
+  border-radius: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.original-time-choices button:hover {
+  background: #eaf0ff;
+}
 .user small {
   display: block;
   text-align: right;
@@ -392,20 +484,101 @@ textarea {
   margin: 0 0 8px;
 }
 
-.task-panel details {font-size:.85rem;margin:.35rem 0}.task-panel summary{cursor:pointer}.task-panel details form{display:grid;gap:.45rem;padding:.5rem 0}.task-panel details label{display:flex;gap:.4rem;align-items:center;flex-wrap:wrap}.task-panel [role=alert]{display:block}
+.task-panel details {
+  font-size: 0.85rem;
+  margin: 0.35rem 0;
+}
+.task-panel summary {
+  cursor: pointer;
+}
+.task-panel details form {
+  display: grid;
+  gap: 0.45rem;
+  padding: 0.5rem 0;
+}
+.task-panel details label {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.task-panel [role="alert"] {
+  display: block;
+}
 
-.task-group .subtasks { margin: 8px 0 0 6px; border-left: 2px solid #c7d2e3; padding-left: 12px; }
-.task-group .subtasks li:last-child { border-bottom: 0; }
-.subtask-progress { display: block; color: #33476b; font-weight: 600; }
-.subtask-state { color: #455675; }
-.task-row-heading { display: flex; align-items: flex-start; gap: 6px; }
-.task-panel .complete-task { display: grid; place-items: center; min-width: 44px; padding: 0; border: 0; background: transparent; color: #37597b; }
-.complete-task span { display: grid; place-items: center; width: 24px; height: 24px; border: 1px solid currentColor; border-radius: 50%; }
-.complete-task:disabled span { background: #e8eff7; }
-.complete-task:hover span, .complete-task:focus-visible span { background: #e8eff7; }
-.task-countdown { display: block; color: #435b70; font-variant-numeric: tabular-nums; }
+.task-group .subtasks {
+  margin: 8px 0 0 6px;
+  border-left: 2px solid #c7d2e3;
+  padding-left: 12px;
+}
+.task-group .subtasks li:last-child {
+  border-bottom: 0;
+}
+.subtask-progress {
+  display: block;
+  color: #33476b;
+  font-weight: 600;
+}
+.subtask-state {
+  color: #455675;
+}
+.task-row-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.task-panel .complete-task {
+  display: grid;
+  place-items: center;
+  min-width: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #37597b;
+}
+.complete-task span {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+}
+.complete-task:disabled span {
+  background: #e8eff7;
+}
+.complete-task:hover span,
+.complete-task:focus-visible span {
+  background: #e8eff7;
+}
+.task-countdown {
+  display: block;
+  color: #435b70;
+  font-variant-numeric: tabular-nums;
+}
 
-.process-trace { align-self:flex-start; width:min(100%,42rem); min-width:0; color:#455675; font-size:.875rem; }
-.process-trace summary { cursor:pointer; padding:.5rem 0; }
-.process-trace > div,.process-trace > strong { display:block; margin:.35rem 0 .35rem .4rem; padding-left:.7rem; border-left:2px solid #ccd5e4; overflow-wrap:anywhere; }
-.process-trace .thinking-text { white-space:pre-wrap; max-height:13rem; overflow:auto; line-height:1.5; }
+.process-trace {
+  align-self: flex-start;
+  width: min(100%, 42rem);
+  min-width: 0;
+  color: #455675;
+  font-size: 0.875rem;
+}
+.process-trace summary {
+  cursor: pointer;
+  padding: 0.5rem 0;
+}
+.process-trace > div,
+.process-trace > strong {
+  display: block;
+  margin: 0.35rem 0 0.35rem 0.4rem;
+  padding-left: 0.7rem;
+  border-left: 2px solid #ccd5e4;
+  overflow-wrap: anywhere;
+}
+.process-trace .thinking-text {
+  white-space: pre-wrap;
+  max-height: 13rem;
+  overflow: auto;
+  line-height: 1.5;
+}

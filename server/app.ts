@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { traceScope } from "./trace.ts";
-import type { StreamFrame } from "../shared/trace.ts";
+import type { StreamFrame, TraceEvent } from "../shared/trace.ts";
+import { conversations, conversationId } from "./conversations.ts";
 import { resolve } from "node:path";
 import express, { type ErrorRequestHandler } from "express";
 import { z } from "zod";
@@ -37,7 +38,13 @@ export function createApp({
 }: AppDependencies) {
   const app = express();
   app.use(express.json({ limit: "1mb" }));
-  const defaults = { reply, tasks, preferences, router: taskRouter(tasks) };
+  const defaults = {
+    reply,
+    tasks,
+    preferences,
+    router: taskRouter(tasks),
+    chats: workspace && conversations(workspace.path),
+  };
   const selected = new Map<string, typeof defaults>();
   const workspaceIds = new Map<string, string>();
 
@@ -71,6 +78,7 @@ export function createApp({
             reply: opened.reply,
             tasks: opened.tasks,
             router: taskRouter(opened.tasks),
+            chats: conversations(opened.path),
           });
         }
         return res.json({ id, path: opened.path });
@@ -83,7 +91,7 @@ export function createApp({
   }
 
   app.use(
-    ["/api/chat", "/api/tasks", "/api/tool-plan", "/api/workspace-tool"],
+    ["/api/chat", "/api/conversations", "/api/tasks", "/api/tool-plan", "/api/workspace-tool"],
     (req, res, next) => {
       const id = req.get("x-todo-workspace");
       const scope = !id || id === "default" ? defaults : selected.get(id);
@@ -93,12 +101,28 @@ export function createApp({
     },
   );
 
+  app.get("/api/conversations", (_req, res) =>
+    res.json((res.locals.scope as typeof defaults).chats?.list() ?? []),
+  );
+  app.get("/api/conversations/:id", (req, res) => {
+    const chat = (res.locals.scope as typeof defaults).chats?.load(req.params.id);
+    return chat ? res.json(chat) : res.status(404).json({ error: "未找到这段对话。" });
+  });
   app.post("/api/chat", async (req, res) => {
     const input = chatRequestSchema.safeParse(req.body);
     if (!input.success) {
       return res.status(400).json({ error: "请提供对话记录，并以用户消息结尾。" });
     }
     const scope = res.locals.scope as typeof defaults;
+    const id = req.get("x-todo-conversation");
+    const version = req.get("x-todo-revision");
+    if (id && (!scope.chats || !conversationId.test(id) || !/^\d+$/.test(version ?? "")))
+      return res.status(400).json({ error: "对话编号或版本无效。" });
+    const turn = id
+      ? scope.chats!.begin(id, Number(version), input.data.messages.at(-1)!)
+      : undefined;
+    if (id && !turn) return res.status(409).json({ error: "此对话有新消息，请刷新后查看。" });
+    const history = turn?.messages ?? input.data.messages;
     if (req.get("accept")?.includes("application/x-ndjson")) {
       res.set({
         "Content-Type": "application/x-ndjson; charset=utf-8",
@@ -106,25 +130,36 @@ export function createApp({
         "X-Accel-Buffering": "no",
       });
       res.flushHeaders();
+      const events: TraceEvent[] = [];
       const send = (event: StreamFrame) => {
+        if (turn && (event.type === "tool" || event.type === "phase")) events.push(event);
         if (!res.destroyed) res.write(JSON.stringify(event) + "\n");
       };
+      let final: Extract<StreamFrame, { type: "answer" | "error" }>;
       try {
-        const reply = await traceScope.run(send, () => scope.reply(input.data.messages));
-        send({ type: "answer", reply });
+        final = { type: "answer", reply: await traceScope.run(send, () => scope.reply(history)) };
       } catch (error) {
-        send({
-          type: "error",
-          message:
-            error instanceof ModelUnavailableError
-              ? error.message
-              : "处理失败，请刷新清单核对状态。",
-        });
+        const message =
+          error instanceof ModelUnavailableError ? error.message : "处理失败，请刷新清单核对状态。";
+        final = { type: "error", message };
+      }
+      try {
+        turn?.finish(final.type === "answer" ? final.reply : final.message, events);
+        send(final);
+      } catch {
+        send({ type: "error", message: "对话保存失败。请先核对清单，再继续操作。" });
       }
       res.end();
       return;
     }
-    const answer = await scope.reply(input.data.messages);
+    let answer: string;
+    try {
+      answer = await scope.reply(history);
+    } catch (error) {
+      turn?.finish("上次回复中断了，请先核对任务清单。", []);
+      throw error;
+    }
+    turn?.finish(answer, []);
     res.json({ reply: answer });
   });
 

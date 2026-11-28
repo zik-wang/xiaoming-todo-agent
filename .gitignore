@@ -1,6 +1,7 @@
 node_modules/
 dist/
 data/
+conversations/
 .env*
 !.env.example
 *.log

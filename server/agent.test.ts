@@ -6,7 +6,8 @@ import { test } from "node:test";
 import type { ChatMessage } from "../shared/chat.ts";
 import { createAgent } from "./agent.ts";
 import { officialCase } from "./eval-cases.ts";
-import { bindPeriods } from "./task-time.ts";
+import { bindPeriods, requestedShift } from "./task-time.ts";
+import { readShiftQuestion } from "../shared/shift-question.ts";
 import { remainingTime, taskTimeLabel } from "../shared/task-time.ts";
 
 test("随手记跨午夜仍有固定预计时间，重开与倒计时使用同一时刻", async (t) => {
@@ -34,6 +35,50 @@ test("随手记跨午夜仍有固定预计时间，重开与倒计时使用同�
   assert.equal(taskTimeLabel(store.list()[0]), "09:30");
 });
 import { createJsonTaskStore } from "./task-store.ts";
+
+test("组合时长整段换算，提前和顺延都保留分钟", () => {
+  for (const [request, expected] of [
+    ["往后挪一个小时二十分钟", 80],
+    ["向后推2小时零5分", 125],
+    ["提前一个半小时又一刻钟", -105],
+    ["延后半小时加上十分钟", 40],
+  ] as const)
+    assert.equal(requestedShift(request), expected, request);
+  const items: Parameters<typeof bindPeriods>[0] = [{ title: "去车库" }];
+  bindPeriods(items, "一个小时二十分钟后去车库", new Date(2026, 10, 30, 23, 30));
+  assert.equal(items[0].dueDate, "2026-12-01");
+  assert.equal(items[0].eventTime, "00:50");
+});
+
+test("补报原定钟点时绑定原 ID、日期和时长，并拒绝使用已经失效的问题", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "shift-choice-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = createJsonTaskStore(join(dir, "tasks.json"));
+  const [target, guard] = store.createMany([
+    { title: "去南门取花盆", dueDate: "2026-11-29", dayPart: "下午" },
+    { title: "洗门帘", dueDate: "2026-11-29", eventTime: "18:00" },
+  ]);
+  const agent = createAgent(
+    store,
+    async () => ({ action: "help" }),
+    () => new Date(2026, 10, 28, 15),
+  );
+  const request: ChatMessage = { role: "user", content: "取花盆推迟两小时" };
+  const question = await agent([request]);
+  assert.deepEqual(readShiftQuestion(question)?.choices, ["14:00", "15:00", "16:00"]);
+  assert.deepEqual(store.list(), [target, guard]);
+  const answer = (text: string) =>
+    agent([request, { role: "assistant", content: question }, { role: "user", content: text }]);
+  assert.match(await answer("算了"), /取消/);
+  assert.deepEqual(store.list(), [target, guard]);
+  assert.match(await answer("两点"), /14:00 加 2小时 = 2026-11-29 16:00/);
+  const saved = store.list();
+  assert.equal(saved[0].id, target.id);
+  assert.equal(saved[0].eventTime, "16:00");
+  assert.deepEqual(saved[1], guard);
+  assert.match(await answer("15:00"), /发生变化/);
+  assert.deepEqual(store.list(), saved);
+});
 
 test("时段按改期请求的时刻推迟五小时，跨轮追问核对同一 ID 与实时倒计时", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "shift-explanation-"));
