@@ -377,6 +377,45 @@ h1 {
   width: min(100% - 32px, 750px);
   margin: 0 auto;
 }
+.attachment-input {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 6px;
+}
+.attachment-input button {
+  background: white;
+  border: 1px solid #c5cfe1;
+  color: #294773;
+  padding: 5px 10px;
+  border-radius: 7px;
+}
+.attachment-row {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  max-width: 100%;
+  font-size: 13px;
+  color: #435772;
+}
+.attachment-row summary,
+.sent-attachment summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.attachment-row pre,
+.sent-attachment pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 140px;
+  overflow: auto;
+  text-align: left;
+}
+.sent-attachment {
+  font-size: 13px;
+  margin-top: 5px;
+}
 .thread {
   display: grid;
   gap: 22px;

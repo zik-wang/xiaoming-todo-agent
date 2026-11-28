@@ -60,9 +60,12 @@ export function runWorkspaceCommand(prefs: Preferences, command: WorkspaceComman
       topics,
       tools: descriptions.map((t) => t.name),
       descriptions,
-      conversation: ["根据用户给出的材料和约束生成文本，继续修改或换一种方案。"],
+      conversation: [
+        "根据用户给出的材料和约束生成文本，继续修改或换一种方案。",
+        "网页支持添加或拖入 PDF、Word、Excel、PowerPoint、ZIP、JPG、PNG，也可粘贴截图。本机识别文字后可问答或提取待办，附件草稿确认后才写入。",
+      ],
       scheduling:
-        "支持改期、固定或提前提醒，以及按设置清理过期任务。提醒需要运行本机服务，页面打开时显示。",
+        "支持改期、固定或提前提醒，以及按设置清理过期任务。聊天新增和单项改期与未完成任务同日同钟点时，会先询问如何处理。提醒需要运行本机服务，页面打开时显示。",
       help: "可以管理待办、安排日期和提醒、自定义工作区记录偏好，也可以直接和我讨论、拆解问题、写作和改稿。外部客户端可通过 MCP 发现并调用工作区工具。",
     };
   }

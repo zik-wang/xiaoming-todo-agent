@@ -4,6 +4,7 @@ import type { ChatMessage } from "../shared/chat.ts";
 import { requestReply, requestWorkspace, type WorkspaceSelection } from "./chat-client.ts";
 import { ChatHistory, ProcessTrace } from "./ChatHistory.tsx";
 import { TaskPanel } from "./TaskPanel.tsx";
+import { useAttachments } from "./AttachmentInput.tsx";
 
 function isSendShortcut(event: KeyboardEvent<HTMLTextAreaElement>) {
   // 中文输入法会用 Enter 确认选词，部分浏览器此时只报告键码 229。
@@ -270,10 +271,16 @@ function ConversationPane({
     };
   }, [workspaceId, conversationId, onSaved, reload]);
 
-  async function send(text: string) {
-    const content = text.trim();
+  const attachments = useAttachments(workspaceId);
+  async function send(text: string, includeFiles = false) {
+    const files = includeFiles ? attachments.ready : [];
+    if (includeFiles && attachments.reading) return;
+    const content = text.trim() || (files.length ? "从附件提取待办，列给我确认。" : "");
     if (!content || pending || loading || loadError) return;
-    const outgoing: ChatMessage[] = [...messages, { role: "user", content }];
+    const outgoing: ChatMessage[] = [
+      ...messages,
+      { role: "user", content, ...(files.length ? { attachments: files } : {}) },
+    ];
     setMessages(outgoing);
     setDraft("");
     setPending(true);
@@ -295,6 +302,7 @@ function ConversationPane({
         conversationId,
       );
       setMessages([...outgoing, { role: "assistant", content: answer }]);
+      attachments.clear(files);
     } catch (cause) {
       setMessages(messages);
       setDraft(text);
@@ -316,7 +324,26 @@ function ConversationPane({
       ) : (
         <ChatHistory messages={messages} pending={pending} traces={traces} onSelectPrompt={send} />
       )}
-      <div className="compose">
+      <div
+        className="compose"
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+        }}
+        onDrop={(e) => {
+          if (e.dataTransfer.files.length) {
+            e.preventDefault();
+            void attachments.add(Array.from(e.dataTransfer.files));
+          }
+        }}
+        onPaste={(e) => {
+          const files = Array.from(e.clipboardData.files);
+          if (files.length) {
+            e.preventDefault();
+            void attachments.add(files);
+          }
+        }}
+      >
+        {attachments.controls}
         {error && <ProcessTrace events={traces[messages.length + 1] ?? []} />}
         {error && (
           <p className="error" role="alert">
@@ -326,7 +353,7 @@ function ConversationPane({
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            void send(draft);
+            void send(draft, true);
           }}
         >
           <textarea
@@ -340,13 +367,19 @@ function ConversationPane({
             onKeyDown={(event) => {
               if (isSendShortcut(event)) {
                 event.preventDefault();
-                void send(draft);
+                void send(draft, true);
               }
             }}
           />
           <button
             className="send"
-            disabled={pending || loading || loadError || !draft.trim()}
+            disabled={
+              pending ||
+              loading ||
+              loadError ||
+              attachments.reading ||
+              (!draft.trim() && !attachments.ready.length)
+            }
             aria-label="发送消息"
           >
             ↑

@@ -2,6 +2,12 @@ import { Fragment, useEffect, useRef } from "react";
 import type { TraceEvent } from "../shared/trace.ts";
 import type { ChatMessage } from "../shared/chat.ts";
 import { readShiftQuestion } from "../shared/shift-question.ts";
+import {
+  reviewKind,
+  reviewText,
+  conflictActions,
+  importActions,
+} from "../shared/review-actions.ts";
 
 const examplePrompts = [
   "帮我记两件事，今天整理会议纪要，明天给供应商回邮件",
@@ -11,6 +17,7 @@ const examplePrompts = [
 
 function visibleMessage(message: ChatMessage) {
   if (message.role !== "assistant") return message.content;
+  if (reviewKind(message.content)) return reviewText(message.content);
   if (readShiftQuestion(message.content)) return message.content.replace(/ 〔[a-f0-9]{12}〕$/u, "");
   return message.content
     .split("\n")
@@ -95,6 +102,12 @@ export function ChatHistory({ messages, pending, traces, onSelectPrompt }: ChatH
               <div className={`message ${message.role}`}>
                 <small>{message.role === "user" ? "你" : "小明智能体"}</small>
                 <div>{visibleMessage(message)}</div>
+                {message.attachments?.map((f, i) => (
+                  <details key={i} className="sent-attachment">
+                    <summary>{f.name} · 识别文字</summary>
+                    <pre>{f.sections.map((s) => s.source + "\n" + s.text).join("\n\n")}</pre>
+                  </details>
+                ))}
                 {message.role === "assistant" && index === messages.length - 1 && !pending && (
                   <OriginalTimeChoices content={message.content} onSelect={onSelectPrompt} />
                 )}
@@ -121,14 +134,21 @@ function OriginalTimeChoices({
   onSelect: (time: string) => void;
 }) {
   const question = readShiftQuestion(content);
-  if (!question) return null;
+  const kind = reviewKind(content);
+  if (!question && !kind) return null;
   return (
-    <div className="original-time-choices" role="group" aria-label="选择原定时间">
-      {question.choices.map((time) => (
-        <button key={time} type="button" onClick={() => onSelect(time)}>
-          {time}
-        </button>
-      ))}
+    <div
+      className="original-time-choices"
+      role="group"
+      aria-label={question ? "选择原定时间" : kind === "conflict" ? "处理时间冲突" : "确认附件待办"}
+    >
+      {(question?.choices ?? (kind === "conflict" ? conflictActions : importActions)).map(
+        (time) => (
+          <button key={time} type="button" onClick={() => onSelect(time)}>
+            {time}
+          </button>
+        ),
+      )}
     </div>
   );
 }

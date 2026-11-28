@@ -5,6 +5,39 @@ info:
 servers:
   - url: http://127.0.0.1:3000
 paths:
+  /api/attachments/read:
+    post:
+      operationId: readAttachment
+      summary: 在本机识别一个附件，返回带来源的文字，可随用户消息发送
+      parameters:
+        - { name: X-File-Name, in: header, required: true, description: UTF-8 文件名经 encodeURIComponent 编码, schema: { type: string } }
+        - { name: X-Todo-Workspace, in: header, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: 识别结果
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name, sections, warnings]
+                properties:
+                  name: { type: string }
+                  sections:
+                    type: array
+                    items:
+                      type: object
+                      required: [source, text]
+                      properties:
+                        source: { type: string }
+                        text: { type: string }
+                  warnings: { type: array, items: { type: string } }
+        "413": { description: 文件超过 12 MB }
+        "422": { description: 无法识别或识别服务繁忙 }
   /api/tasks:
     get:
       operationId: listTasks

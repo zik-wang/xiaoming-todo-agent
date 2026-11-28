@@ -1,4 +1,10 @@
 import { createHash } from "node:crypto";
+import {
+  attachmentReply,
+  conflictPrompt,
+  finishReview,
+  updateConflict,
+} from "./attachment-plans.ts";
 import { z } from "zod";
 import {
   bindPeriods,
@@ -487,6 +493,30 @@ export function createAgent(
   return async (messages: ChatMessage[]): Promise<string> => {
     const now = clock();
     const today = localDate(now);
+    const current = messages.at(-1);
+    const files = current?.attachments?.length
+      ? current.attachments
+      : /刚才的附件|刚才那(?:份|张)文件|上(?:一份|传的)附件/u.test(current?.content ?? "")
+        ? messages.slice(0, -1).findLast((m) => m.role === "user" && m.attachments?.length)
+            ?.attachments
+        : undefined;
+    if (files && current) {
+      try {
+        return await attachmentReply(files, current.content, plan, now, preferences.list());
+      } catch {
+        throw new ModelUnavailableError("附件已识别，但未能核对出回答。可重试或展开识别文字查看。");
+      }
+    }
+    const precedingReply = messages.at(-2);
+    const review = finishReview(
+      precedingReply?.role === "assistant" ? precedingReply.content : "",
+      current?.content ?? "",
+      tasks,
+      now,
+      preferences.list(),
+    );
+    if (review) return review;
+    messages = messages.map(({ role, content }) => ({ role, content }));
     const snapshot = tasks
       .list()
       .map(
@@ -1799,6 +1829,27 @@ priority 取高、中、低，effort 取小、中、大，创建和 update 均�
       steps.push({ tool: action, arguments: { ...args, id: selected.id } });
     }
 
+    const scheduled = steps.flatMap((step) => {
+      if (step.tool === "create") return [newTask.parse(step.arguments)];
+      if (step.tool === "create_many" && "items" in step.arguments)
+        return z.array(newTask).parse(step.arguments.items);
+      return [];
+    });
+    if (steps.length === 1 && steps[0].tool === "update") {
+      const collision = updateConflict(tasks, steps[0].arguments, now);
+      if (collision) return collision;
+    }
+    if (scheduled.length) {
+      const collision = conflictPrompt(tasks, scheduled, now);
+      if (collision) {
+        if (
+          steps.every((s) => s.tool === "create" || s.tool === "create_many") &&
+          scheduled.length <= 10
+        )
+          return collision;
+        return collision.split("\n〔安排草稿:")[0] + "请调整冲突时刻后再提交整组操作。";
+      }
+    }
     const result = runTaskPlan(tasks, { steps }, now, guardedTitles);
     if (result.status === "error") {
       const { message, step } = result.error;

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { traceScope } from "./trace.ts";
+import { recognizeAttachment } from "./attachment-input.ts";
 import type { StreamFrame, TraceEvent } from "../shared/trace.ts";
 import { conversations, conversationId } from "./conversations.ts";
 import { resolve } from "node:path";
@@ -44,6 +45,7 @@ export function createApp({
     preferences,
     router: taskRouter(tasks),
     chats: workspace && conversations(workspace.path),
+    path: workspace?.path,
   };
   const selected = new Map<string, typeof defaults>();
   const workspaceIds = new Map<string, string>();
@@ -79,6 +81,7 @@ export function createApp({
             tasks: opened.tasks,
             router: taskRouter(opened.tasks),
             chats: conversations(opened.path),
+            path: opened.path,
           });
         }
         return res.json({ id, path: opened.path });
@@ -91,7 +94,14 @@ export function createApp({
   }
 
   app.use(
-    ["/api/chat", "/api/conversations", "/api/tasks", "/api/tool-plan", "/api/workspace-tool"],
+    [
+      "/api/chat",
+      "/api/attachments",
+      "/api/conversations",
+      "/api/tasks",
+      "/api/tool-plan",
+      "/api/workspace-tool",
+    ],
     (req, res, next) => {
       const id = req.get("x-todo-workspace");
       const scope = !id || id === "default" ? defaults : selected.get(id);
@@ -101,6 +111,25 @@ export function createApp({
     },
   );
 
+  app.post(
+    "/api/attachments/read",
+    express.raw({ type: "application/octet-stream", limit: "12mb" }),
+    async (req, res) => {
+      try {
+        const name =
+          decodeURIComponent(req.get("x-file-name") ?? "")
+            .split(/[\\/]/u)
+            .pop() ?? "";
+        if (!name || name.length > 240 || !Buffer.isBuffer(req.body) || !req.body.length)
+          return res.status(400).json({ error: "请选择有效文件" });
+        res.json(
+          await recognizeAttachment(name, req.body, (res.locals.scope as typeof defaults).path),
+        );
+      } catch (e) {
+        res.status(422).json({ error: e instanceof Error ? e.message : "识别失败" });
+      }
+    },
+  );
   app.get("/api/conversations", (_req, res) =>
     res.json((res.locals.scope as typeof defaults).chats?.list() ?? []),
   );
@@ -199,7 +228,7 @@ export function createApp({
   return app;
 }
 
-const handleApiError: ErrorRequestHandler = (error, _req, res, _next) => {
+const handleApiError: ErrorRequestHandler = (error, req, res, _next) => {
   if (error instanceof ModelUnavailableError) {
     return res.status(503).json({ error: error.message });
   }
@@ -207,7 +236,13 @@ const handleApiError: ErrorRequestHandler = (error, _req, res, _next) => {
     return res.status(400).json({ error: "请求需要使用有效的 JSON。" });
   }
   if (error.type === "entity.too.large") {
-    return res.status(413).json({ error: "对话太长，请刷新后开始新的对话。" });
+    return res
+      .status(413)
+      .json({
+        error: req.path.includes("attachments")
+          ? "单个文件上限为 12 MB。"
+          : "对话太长，请新建对话或减少附件内容。",
+      });
   }
   console.error(error);
   res.status(500).json({ error: "服务暂时无法处理请求，请稍后重试。" });
