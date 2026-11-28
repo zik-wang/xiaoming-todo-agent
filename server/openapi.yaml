@@ -32,6 +32,9 @@ paths:
                 title: { $ref: "#/components/schemas/Title" }
                 priority: { type: string, enum: [高, 中, 低] }
                 effort: { type: string, enum: [小, 中, 大] }
+                dayPart: { type: string, enum: [凌晨, 上午, 中午, 下午, 晚上] }
+                periodEstimated: { type: boolean, description: 时段是否来自本地时钟估算 }
+                eventTime: { type: string, description: 明确的 24 小时制 HH:MM }
                 dueDate: { type: string, format: date }
       responses:
         "201":
@@ -62,6 +65,9 @@ paths:
                 done: { type: boolean }
                 priority: { type: string, enum: [高, 中, 低] }
                 effort: { type: string, enum: [小, 中, 大] }
+                dayPart: { type: string, enum: [凌晨, 上午, 中午, 下午, 晚上] }
+                periodEstimated: { type: boolean, description: 时段是否来自本地时钟估算 }
+                eventTime: { type: string, description: 明确的 24 小时制 HH:MM }
                 dueDate:
                   type: [string, "null"]
                   format: date
@@ -96,6 +102,9 @@ components:
         parentId: { type: string, description: 父任务 ID }
         priority: { type: string, enum: [高, 中, 低] }
         effort: { type: string, enum: [小, 中, 大] }
+        dayPart: { type: string, enum: [凌晨, 上午, 中午, 下午, 晚上] }
+        periodEstimated: { type: boolean, description: 时段是否来自本地时钟估算 }
+        eventTime: { type: string, description: 明确的 24 小时制 HH:MM }
         title: { $ref: "#/components/schemas/Title" }
         done: { type: boolean }
         dueDate: { type: string, format: date }

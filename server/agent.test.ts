@@ -6,7 +6,94 @@ import { test } from "node:test";
 import type { ChatMessage } from "../shared/chat.ts";
 import { createAgent } from "./agent.ts";
 import { officialCase } from "./eval-cases.ts";
+import { bindPeriods } from "./task-time.ts";
 import { createJsonTaskStore } from "./task-store.ts";
+
+test("用另一种说法承接时间草案时，只完成草案提及的那一组", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "batch-draft-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = createJsonTaskStore(join(dir, "tasks.json"));
+  const [a, b, c] = store.createMany([
+    { title: "取色卡" },
+    { title: "核对染料" },
+    { title: "寄请柬" },
+  ]);
+  const agent = createAgent(store, async (m) =>
+    m.at(-1)?.content === "看清单" ? { action: "list" } : { action: "complete_shown" },
+  );
+  const initial: ChatMessage = { role: "user", content: "看清单" };
+  const listing = await agent([initial]);
+  const reply = await agent([
+    initial,
+    { role: "assistant", content: listing },
+    { role: "user", content: "前两件几点做合适？" },
+    { role: "assistant", content: "时刻草案\n1. 取色卡 14:00\n2. 核对染料 16:00" },
+    { role: "user", content: "刚聊的那几件全收工啦" },
+  ]);
+  assert.match(reply, /已完成这批 2 条/);
+  assert.deepEqual(store.list(), [{ ...a, done: true }, { ...b, done: true }, c]);
+});
+
+test("问候后一次建四条，保留时段；询问小时再批量报完工只影响最近那批", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "schedule-batch-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = createJsonTaskStore(join(dir, "tasks.json"));
+  const other = store.create("另一次上课");
+  let calls = 0;
+  const agent = createAgent(
+    store,
+    async () => {
+      calls++;
+      return {
+        action: "create_many",
+        items: ["上课", "买牛奶", "去小学接妹妹放学", "吃烧烤"].map((title) => ({ title })),
+      };
+    },
+    () => new Date(2026, 10, 28, 10),
+  );
+  const history: ChatMessage[] = [];
+  async function say(content: string) {
+    history.push({ role: "user", content });
+    const reply = await agent(history);
+    history.push({ role: "assistant", content: reply });
+    return reply;
+  }
+  await say("你好");
+  await say("你记录一下，我今天下午要上课，买牛奶，然后去小学接我妹放学。晚上去吃烧烤");
+  const batch = store.list().slice(1);
+  assert.deepEqual(
+    batch.map((t) => [t.dayPart, t.dueDate, t.eventTime]),
+    ["下午", "下午", "下午", "晚上"].map((p) => [p, "2026-11-28", undefined]),
+  );
+  assert.match(await say("我时间呢？"), /吃烧烤（晚上）/);
+  assert.match(await say("具体到小时啊"), /还缺具体钟点/);
+  assert.match(await say("好了这些都做完了"), /已完成这批 4 条/);
+  assert.deepEqual(store.list(), [other, ...batch.map((t) => ({ ...t, done: true }))]);
+  assert.equal(calls, 1);
+});
+
+test("推算随本地系统时钟变化，显式时段和具体时刻优先", () => {
+  for (const [hour, expected] of [
+    [9, "上午"],
+    [16, "下午"],
+    [20, "晚上"],
+  ] as const) {
+    const items: Parameters<typeof bindPeriods>[0] = [
+      { title: "取门票" },
+      { title: "核价" },
+      { title: "开场", eventTime: "19:15" },
+    ];
+    bindPeriods(items, "取门票，明早核价，晚上19:15开场", new Date(2026, 10, 28, hour));
+    assert.deepEqual(
+      items.map((t) => [t.dayPart, t.periodEstimated, t.eventTime]),
+      [
+        [expected, true, undefined],
+        ["上午", undefined, undefined],
+        [undefined, undefined, "19:15"],
+      ],
+    );
+  }
+});
 
 test("清理过期预览按稳定 ID 整批删除，保留同名已完成项、顺延期和后来新增项", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "cleanup-preview-"));
@@ -147,7 +234,7 @@ test("官方六轮通过真实存储执行，重开清单仍能查询", async (t
   const restarted = createAgent(createJsonTaskStore(filename), async () => ({ action: "list" }));
   assert.match(
     await restarted([{ role: "user", content: "还有哪些任务？" }]),
-    /^1\. 已完成 · 买牛奶 〔[a-f0-9]{12}〕$/,
+    /^1\. 已完成 · 买牛奶（(?:凌晨|上午|中午|下午|晚上)，估算） 〔[a-f0-9]{12}〕$/,
   );
 });
 
@@ -228,7 +315,7 @@ test("模型首次返回空内容时只重试解析，通过校验后写入一�
   });
   assert.match(
     await reply([{ role: "user", content: "帮我记一下浇花" }]),
-    /^已添加「浇花」。 〔[a-f0-9]{12}〕$/,
+    /^已添加「浇花」（(?:凌晨|上午|中午|下午|晚上)，估算）。 〔[a-f0-9]{12}〕$/,
   );
   assert.equal(calls, 2);
   assert.equal(tasks.list().length, 1);

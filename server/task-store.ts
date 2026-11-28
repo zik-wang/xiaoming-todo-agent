@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { z } from "zod";
+import { dayParts } from "./task-time.ts";
 
 export const dueDateSchema = z.iso.date();
 export const clockTime = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/);
@@ -10,6 +11,8 @@ export const planningFields = {
   effort: z.enum(["小", "中", "大"]).optional(),
 };
 export const scheduleFields = {
+  dayPart: z.enum(dayParts).optional(),
+  periodEstimated: z.boolean().optional(),
   eventTime: clockTime.optional(),
   remindAt: clockTime.nullable().optional(),
   leadMinutes: z.int().min(0).max(10080).nullable().optional(),
@@ -93,6 +96,11 @@ function taskAccess(list: () => Task[], save: (tasks: Task[]) => void): TaskAcce
 
       const { dueDate, ...fields } = changes;
       const task = { ...tasks[index], ...fields };
+      if (changes.dayPart && !changes.periodEstimated) delete task.periodEstimated;
+      if (changes.eventTime) {
+        delete task.dayPart;
+        delete task.periodEstimated;
+      } else if (changes.dayPart) delete task.eventTime;
       if (dueDate === null) delete task.dueDate;
       else if (dueDate !== undefined) task.dueDate = dueDate;
       if (changes.remindAt) delete task.leadMinutes;

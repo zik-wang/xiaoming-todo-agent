@@ -34,7 +34,8 @@ const operationNames = [
 const scheduling = {
   priority: { type: "string", enum: ["高", "中", "低"] },
   effort: { type: "string", enum: ["小", "中", "大"] },
-  eventTime: { type: "string" },
+  dayPart: { type: "string", enum: ["凌晨", "上午", "中午", "下午", "晚上"] },
+  eventTime: { type: "string", description: "只有具体钟点才填 HH:MM；上午、下午等用 dayPart。" },
   remindAt: { type: ["string", "null"] },
   leadMinutes: { type: ["integer", "null"] },
   spanDays: { type: "integer" },
@@ -89,6 +90,8 @@ const actionTool = {
           ...operationNames,
           "sequence",
           "clarify",
+          "preview_overdue_cleanup",
+          "complete_shown",
           "explain_context",
           "count_tasks",
           "capture_tasks",

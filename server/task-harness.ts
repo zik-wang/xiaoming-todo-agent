@@ -74,6 +74,8 @@ interface TaskData {
   dueDate?: string;
   number?: number;
   eventTime?: string;
+  dayPart?: string;
+  periodEstimated?: boolean;
   remindAt?: string | null;
   leadMinutes?: number | null;
   spanDays?: number;
@@ -99,6 +101,8 @@ function taskData(
     done,
     dueDate,
     eventTime,
+    dayPart,
+    periodEstimated,
     remindAt,
     leadMinutes,
     spanDays,
@@ -116,6 +120,8 @@ function taskData(
     ...Object.fromEntries(
       Object.entries({
         eventTime,
+        dayPart,
+        periodEstimated,
         remindAt,
         leadMinutes,
         spanDays,
@@ -152,18 +158,12 @@ function requireTask(store: TaskAccess, id: string) {
   if (!task) throw new ToolFailure("TASK_NOT_FOUND", "当前工作区找不到该任务。");
   return task;
 }
-function stateTool(done: boolean) {
-  return tool(
-    done ? "将任务标为完成。" : "把已完成任务恢复为待办。",
-    z.strictObject(idField),
-    ({ id }, store) => {
-      const existing = requireTask(store, id);
-      if (existing.done === done) return { tasks: [taskData(existing)], changed: false };
-      const changed = store.update(id, { done });
-      if (!changed) throw new ToolFailure("TASK_NOT_FOUND", "当前工作区找不到该任务。");
-      return { tasks: [taskData(changed)], changed: true };
-    },
-  );
+function setTaskState(store: TaskAccess, id: string, done: boolean) {
+  const existing = requireTask(store, id);
+  if (existing.done === done) return { tasks: [taskData(existing)], changed: false };
+  const changed = store.update(id, { done });
+  if (!changed) throw new ToolFailure("TASK_NOT_FOUND", "当前工作区找不到该任务。");
+  return { tasks: [taskData(changed)], changed: true };
 }
 
 const registry = {
@@ -260,8 +260,31 @@ const registry = {
       return { tasks: results, changed: false, total: all.length };
     },
   ),
-  complete: stateTool(true),
-  reopen: stateTool(false),
+  complete: tool(
+    "按稳定 ID 完成一项或一批已确认的任务。",
+    z.union([z.strictObject(idField), z.strictObject({ ids: z.array(idField.id).min(1) })]),
+    (input, store) => {
+      if ("id" in input) return setTaskState(store, input.id, true);
+      const rows = store.list();
+      const ids = new Set(input.ids);
+      const selected = input.ids.map((id) => requireTask(store, id));
+      if (
+        rows.some((row) => !row.done && row.parentId && ids.has(row.parentId) && !ids.has(row.id))
+      )
+        throw new ToolFailure(
+          "UNLISTED_CHILD",
+          "其中有父任务包含本批之外的未完成子项，请指明要完成的事项。",
+        );
+      for (const t of selected) if (!t.done) store.update(t.id, { done: true });
+      return {
+        tasks: selected.map((t) => taskData(requireTask(store, t.id))),
+        changed: selected.some((t) => !t.done),
+      };
+    },
+  ),
+  reopen: tool("把已完成任务恢复为待办。", z.strictObject(idField), ({ id }, store) =>
+    setTaskState(store, id, false),
+  ),
   update: tool(
     "改标题或截止日期，截止日期可使用 clear 清除。",
     z.strictObject({ ...idField, ...updateFields }).refine(validUpdate),

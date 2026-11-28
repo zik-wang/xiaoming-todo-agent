@@ -9,6 +9,8 @@ interface Task {
   done: boolean;
   dueDate?: string;
   eventTime?: string;
+  dayPart?: string;
+  periodEstimated?: boolean;
   remindAt?: string;
   leadMinutes?: number;
   spanDays?: number;
@@ -89,10 +91,9 @@ export function TaskPanel({ revision, workspaceId }: TaskPanelProps) {
     }
   }, [tasks, permission, workspaceId]);
   const childrenByParent = new Map<string, Task[]>();
-  const roots: Task[] = [];
+  const byId = new Map(tasks.map((t) => [t.id, t]));
   for (const task of tasks) {
     if (!task.parentId) {
-      roots.push(task);
       continue;
     }
     const children = childrenByParent.get(task.parentId) ?? [];
@@ -101,10 +102,16 @@ export function TaskPanel({ revision, workspaceId }: TaskPanelProps) {
   }
   function renderTask(task: Task): React.ReactElement {
     const children = childrenByParent.get(task.id) ?? [];
+    const visibleChildren = children.filter((child) => child.done === task.done);
+    const parent = task.parentId && byId.get(task.parentId);
     return (
       <li key={task.id}>
-        {task.parentId && <span className="subtask-state">{task.done ? "已完成" : "待办"} · </span>}
-        {task.title} {task.eventTime}
+        {parent && parent.done !== task.done && (
+          <small className="subtask-state">{parent.title} / </small>
+        )}
+        {task.title}{" "}
+        {task.eventTime ||
+          (task.dayPart && task.dayPart + (task.periodEstimated ? "（估算）" : ""))}
         {children.length > 0 && (
           <small className="subtask-progress">
             已完成 {children.filter((item) => item.done).length}/{children.length}
@@ -157,18 +164,22 @@ export function TaskPanel({ revision, workspaceId }: TaskPanelProps) {
           />
         )}
         {task.dueDate && <small className="task-due">截止 {task.dueDate}</small>}
-        {children.length > 0 && (
+        {visibleChildren.length > 0 && (
           <ul className="subtasks" aria-label={task.title + "的子任务"}>
-            {children.map(renderTask)}
+            {visibleChildren.map(renderTask)}
           </ul>
         )}
       </li>
     );
   }
-  const groups = [
-    { title: "待办", tasks: roots.filter((task) => !task.done) },
-    { title: "已完成", tasks: roots.filter((task) => task.done) },
-  ];
+  const groups = [false, true].map((done) => {
+    const members = tasks.filter((t) => t.done === done);
+    return {
+      title: done ? "已完成" : "待办",
+      count: members.length,
+      tasks: members.filter((t) => !t.parentId || byId.get(t.parentId)?.done !== done),
+    };
+  });
   return (
     <aside className="task-panel" aria-labelledby="tasks-label">
       <div className="task-panel-top">
@@ -204,9 +215,9 @@ export function TaskPanel({ revision, workspaceId }: TaskPanelProps) {
           groups
             .filter((group) => group.tasks.length > 0)
             .map((group) => (
-              <section key={group.title} className="task-group">
+              <section key={group.title} className="task-group" aria-label={group.title}>
                 <h3>
-                  {group.title} <span>{group.tasks.length}</span>
+                  {group.title} <span>{group.count}</span>
                 </h3>
                 <ul>{group.tasks.map(renderTask)}</ul>
               </section>
