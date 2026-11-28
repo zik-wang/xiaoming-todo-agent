@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { bindPeriods } from "./task-time.ts";
+import { taskTimeLabel, remainingTime } from "../shared/task-time.ts";
 import { emitTrace } from "./trace.ts";
 import {
   capabilitySchema,
@@ -475,6 +476,7 @@ export function createAgent(
             eventTime,
             dayPart,
             periodEstimated,
+            timeRecordedAt,
             remindAt,
             leadMinutes,
             autoExpire,
@@ -488,6 +490,7 @@ export function createAgent(
           eventTime,
           dayPart,
           periodEstimated,
+          timeRecordedAt,
           parentId,
           priority,
           effort,
@@ -1564,13 +1567,11 @@ type DisplayTask = Omit<TaskToolReceipt["tasks"][number], "priority" | "effort">
   effort?: unknown;
 };
 function scheduleText(task: DisplayTask) {
+  const time = taskTimeLabel(task);
   return [
     task.priority && "（优先级" + task.priority + "）",
     task.effort && "（工作量" + task.effort + "）",
-    task.eventTime && "（" + task.eventTime + "）",
-    !task.eventTime &&
-      task.dayPart &&
-      "（" + task.dayPart + (task.periodEstimated ? "，估算" : "") + "）",
+    time && "（" + time + "）",
     task.remindAt && "（" + task.remindAt + " 提醒）",
     task.leadMinutes != null && "（提前 " + task.leadMinutes + " 分钟提醒）",
     task.spanDays && "（可顺延 " + task.spanDays + " 天）",
@@ -1595,6 +1596,10 @@ function listLine(item: DisplayTask, number = item.number) {
 }
 function render(command: Operation, receipt: TaskToolReceipt, now: Date) {
   const task = receipt.tasks[0];
+  const relativeAtCreation = (item: DisplayTask) => {
+    const relative = remainingTime(item, now.getTime());
+    return relative ? "（记录时" + relative + "）" : "";
+  };
   switch (command.action) {
     case "create":
       return (
@@ -1603,6 +1608,7 @@ function render(command: Operation, receipt: TaskToolReceipt, now: Date) {
         "」" +
         scheduleText(task) +
         dueText(task.dueDate) +
+        relativeAtCreation(task) +
         "。 〔" +
         taskRef(task.id) +
         "〕"
@@ -1619,6 +1625,7 @@ function render(command: Operation, receipt: TaskToolReceipt, now: Date) {
               displayTitle(item.title) +
               scheduleText(item) +
               dueText(item.dueDate) +
+              relativeAtCreation(item) +
               " 〔" +
               taskRef(item.id) +
               "〕",

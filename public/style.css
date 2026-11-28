@@ -398,6 +398,12 @@ textarea {
 .task-group .subtasks li:last-child { border-bottom: 0; }
 .subtask-progress { display: block; color: #33476b; font-weight: 600; }
 .subtask-state { color: #455675; }
+.task-row-heading { display: flex; align-items: flex-start; gap: 6px; }
+.task-panel .complete-task { display: grid; place-items: center; min-width: 44px; padding: 0; border: 0; background: transparent; color: #37597b; }
+.complete-task span { display: grid; place-items: center; width: 24px; height: 24px; border: 1px solid currentColor; border-radius: 50%; }
+.complete-task:disabled span { background: #e8eff7; }
+.complete-task:hover span, .complete-task:focus-visible span { background: #e8eff7; }
+.task-countdown { display: block; color: #435b70; font-variant-numeric: tabular-nums; }
 
 .process-trace { align-self:flex-start; width:min(100%,42rem); min-width:0; color:#455675; font-size:.875rem; }
 .process-trace summary { cursor:pointer; padding:.5rem 0; }

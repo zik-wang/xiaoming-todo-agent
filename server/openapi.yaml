@@ -100,6 +100,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         parentId: { type: string, description: 父任务 ID }
+        timeRecordedAt: { type: string, readOnly: true, description: 用于计算安排时间的本地记录时间，精确到分钟 }
         priority: { type: string, enum: [高, 中, 低] }
         effort: { type: string, enum: [小, 中, 大] }
         dayPart: { type: string, enum: [凌晨, 上午, 中午, 下午, 晚上] }

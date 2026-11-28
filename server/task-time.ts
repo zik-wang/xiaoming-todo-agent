@@ -71,7 +71,7 @@ export function bindPeriods(items: Schedule[], source: string, now: Date) {
     const stated =
       clause?.period ??
       (item.dayPart && clauses.some((c) => c.period === item.dayPart) ? item.dayPart : undefined);
-    item.dayPart = stated ?? periodAt(now.getHours());
+    item.dayPart = stated ?? periodAt(new Date(now.getTime() + 3600000).getHours());
     if (stated) delete item.periodEstimated;
     else item.periodEstimated = true;
   }

@@ -7,6 +7,32 @@ import type { ChatMessage } from "../shared/chat.ts";
 import { createAgent } from "./agent.ts";
 import { officialCase } from "./eval-cases.ts";
 import { bindPeriods } from "./task-time.ts";
+import { remainingTime, taskTimeLabel } from "../shared/task-time.ts";
+
+test("随手记跨午夜仍有固定预计时间，重开与倒计时使用同一时刻", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "task-countdown-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "tasks.json"),
+    store = createJsonTaskStore(path);
+  const clock = new Date(2026, 10, 28, 23, 42);
+  const agent = createAgent(
+    store,
+    async () => ({ action: "create", title: "买牛奶" }),
+    () => clock,
+  );
+  const reply = await agent([{ role: "user", content: "帮我加一个买牛奶" }]);
+  assert.match(reply, /2026-11-29 00:42.*系统估算.*还有1小时/);
+  const [saved] = createJsonTaskStore(path).list();
+  assert.equal(saved.timeRecordedAt, "2026-11-28T23:42");
+  assert.equal(saved.dueDate, undefined);
+  assert.equal(saved.remindAt, undefined);
+  assert.equal(remainingTime(saved, new Date(2026, 10, 29, 0, 12).getTime()), "还有30分钟");
+  assert.equal(remainingTime(saved, new Date(2026, 10, 29, 0, 44).getTime()), "已过2分钟");
+  assert.equal(remainingTime({ dayPart: "下午", periodEstimated: true }, clock.getTime()), "");
+  assert.match(taskTimeLabel({ dayPart: "下午", periodEstimated: true }), /原记录未保存钟点/);
+  store.update(saved.id, { dueDate: "2026-12-01", eventTime: "09:30" });
+  assert.equal(taskTimeLabel(store.list()[0]), "09:30");
+});
 import { createJsonTaskStore } from "./task-store.ts";
 
 test("用另一种说法承接时间草案时，只完成草案提及的那一组", async (t) => {
@@ -234,7 +260,7 @@ test("官方六轮通过真实存储执行，重开清单仍能查询", async (t
   const restarted = createAgent(createJsonTaskStore(filename), async () => ({ action: "list" }));
   assert.match(
     await restarted([{ role: "user", content: "还有哪些任务？" }]),
-    /^1\. 已完成 · 买牛奶（(?:凌晨|上午|中午|下午|晚上)，估算） 〔[a-f0-9]{12}〕$/,
+    /^1\. 已完成 · 买牛奶（预计时间 \d{4}-\d{2}-\d{2} \d{2}:\d{2} · 系统估算） 〔[a-f0-9]{12}〕$/,
   );
 });
 
@@ -315,7 +341,7 @@ test("模型首次返回空内容时只重试解析，通过校验后写入一�
   });
   assert.match(
     await reply([{ role: "user", content: "帮我记一下浇花" }]),
-    /^已添加「浇花」（(?:凌晨|上午|中午|下午|晚上)，估算）。 〔[a-f0-9]{12}〕$/,
+    /^已添加「浇花」（预计时间 \d{4}-\d{2}-\d{2} \d{2}:\d{2} · 系统估算）（记录时还有1小时）。 〔[a-f0-9]{12}〕$/,
   );
   assert.equal(calls, 2);
   assert.equal(tasks.list().length, 1);

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { remainingTime, taskTimeLabel } from "../shared/task-time.ts";
 
 interface Task {
   parentId?: string;
@@ -11,6 +12,7 @@ interface Task {
   eventTime?: string;
   dayPart?: string;
   periodEstimated?: boolean;
+  timeRecordedAt?: string;
   remindAt?: string;
   leadMinutes?: number;
   spanDays?: number;
@@ -39,6 +41,39 @@ function isTask(value: unknown): value is Task {
 export function TaskPanel({ revision, workspaceId }: TaskPanelProps) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [refresh, setRefresh] = useState(0);
+  const [completing, setCompleting] = useState<Set<string>>(new Set());
+  const [failed, setFailed] = useState<Set<string>>(new Set());
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  async function complete(task: Task) {
+    if (completing.has(task.id)) return;
+    setCompleting((ids) => new Set(ids).add(task.id));
+    setFailed((ids) => {
+      const next = new Set(ids);
+      next.delete(task.id);
+      return next;
+    });
+    try {
+      const response = await fetch("/api/tasks/" + encodeURIComponent(task.id), {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", "X-Todo-Workspace": workspaceId },
+        body: JSON.stringify({ done: true }),
+      });
+      if (!response.ok) throw Error();
+      setRefresh((v) => v + 1);
+    } catch {
+      setFailed((ids) => new Set(ids).add(task.id));
+    } finally {
+      setCompleting((ids) => {
+        const next = new Set(ids);
+        next.delete(task.id);
+        return next;
+      });
+    }
+  }
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
 
   useEffect(() => {
@@ -104,14 +139,44 @@ export function TaskPanel({ revision, workspaceId }: TaskPanelProps) {
     const children = childrenByParent.get(task.id) ?? [];
     const visibleChildren = children.filter((child) => child.done === task.done);
     const parent = task.parentId && byId.get(task.parentId);
+    const relative = !task.done && remainingTime(task, now);
+    const label = taskTimeLabel(task);
+    const datedTime =
+      !task.periodEstimated && label
+        ? [task.dueDate ?? task.timeRecordedAt?.slice(0, 10), label].filter(Boolean).join(" ")
+        : label;
+    const actionLabel =
+      "完成「" +
+      task.title +
+      "」" +
+      (visibleChildren.some((child) => !child.done) ? "及其子任务" : "");
     return (
       <li key={task.id}>
-        {parent && parent.done !== task.done && (
-          <small className="subtask-state">{parent.title} / </small>
-        )}
-        {task.title}{" "}
-        {task.eventTime ||
-          (task.dayPart && task.dayPart + (task.periodEstimated ? "（估算）" : ""))}
+        <div className="task-row-heading">
+          <button
+            type="button"
+            className="complete-task"
+            aria-label={task.done ? task.title + "已完成" : actionLabel}
+            title={task.done ? "已完成" : actionLabel}
+            disabled={task.done || completing.has(task.id)}
+            onClick={() => void complete(task)}
+          >
+            <span aria-hidden="true">✓</span>
+          </button>
+          <div>
+            {parent && parent.done !== task.done && (
+              <small className="subtask-state">{parent.title} / </small>
+            )}
+            {task.title}
+            {datedTime && <small className="task-due">{datedTime}</small>}
+            {relative && (
+              <small className="task-countdown" role="timer" aria-live="off">
+                {relative}
+              </small>
+            )}
+          </div>
+        </div>
+        {failed.has(task.id) && <small role="alert">完成状态未能确认，请刷新清单后重试。</small>}
         {children.length > 0 && (
           <small className="subtask-progress">
             已完成 {children.filter((item) => item.done).length}/{children.length}

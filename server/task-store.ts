@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { dirname } from "node:path";
 import { z } from "zod";
 import { dayParts } from "./task-time.ts";
+import { localMinute } from "../shared/task-time.ts";
 
 export const dueDateSchema = z.iso.date();
 export const clockTime = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/);
@@ -25,6 +26,7 @@ const storedTask = z.looseObject({
   effort: z.unknown().optional(),
   parentId: z.string().optional(),
   ...scheduleFields,
+  timeRecordedAt: z.iso.datetime({ local: true, precision: -1 }).optional(),
   firedAt: z.string().optional(),
   id: z.string(),
   title: z.string(),
@@ -47,7 +49,7 @@ type TaskChanges = Partial<
 export interface TaskAccess {
   list(): Task[];
   create(title: string, dueDate?: string): Task;
-  createMany(entries: NewTask[]): Task[];
+  createMany(entries: NewTask[], now?: Date): Task[];
   update(id: string, changes: TaskChanges): Task | undefined;
   remove(id: string): boolean;
 }
@@ -68,12 +70,16 @@ function taskAccess(list: () => Task[], save: (tasks: Task[]) => void): TaskAcce
     const done = children.every((t) => t.done);
     return rows.map((t) => (t.id === parentId && t.done !== done ? changeStatus(t, done) : t));
   }
-  function createMany(entries: NewTask[]) {
+  function createMany(entries: NewTask[], now = new Date()) {
+    const recordedAt = localMinute(now);
     const created = entries.map(({ title, dueDate, ...schedule }) => ({
       ...Object.fromEntries(Object.entries(schedule).filter(([, value]) => value !== undefined)),
       id: randomUUID(),
       title,
       done: false,
+      ...(schedule.periodEstimated || (!dueDate && (schedule.dayPart || schedule.eventTime))
+        ? { timeRecordedAt: recordedAt }
+        : {}),
       ...(dueDate ? { dueDate } : {}),
     }));
     let rows = [...list(), ...created];
@@ -103,6 +109,8 @@ function taskAccess(list: () => Task[], save: (tasks: Task[]) => void): TaskAcce
       } else if (changes.dayPart) delete task.eventTime;
       if (dueDate === null) delete task.dueDate;
       else if (dueDate !== undefined) task.dueDate = dueDate;
+      if (!task.timeRecordedAt && !task.dueDate && (changes.dayPart || changes.eventTime))
+        task.timeRecordedAt = localMinute(new Date());
       if (changes.remindAt) delete task.leadMinutes;
       if (changes.leadMinutes != null) delete task.remindAt;
       if (

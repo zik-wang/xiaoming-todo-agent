@@ -76,6 +76,7 @@ interface TaskData {
   eventTime?: string;
   dayPart?: string;
   periodEstimated?: boolean;
+  timeRecordedAt?: string;
   remindAt?: string | null;
   leadMinutes?: number | null;
   spanDays?: number;
@@ -103,6 +104,7 @@ function taskData(
     eventTime,
     dayPart,
     periodEstimated,
+    timeRecordedAt,
     remindAt,
     leadMinutes,
     spanDays,
@@ -122,6 +124,7 @@ function taskData(
         eventTime,
         dayPart,
         periodEstimated,
+        timeRecordedAt,
         remindAt,
         leadMinutes,
         spanDays,
@@ -206,6 +209,7 @@ const registry = {
           parentId: parent.id,
           dueDate: dueDate && resolveDate(dueDate, now),
         })),
+        now,
       );
       return {
         tasks: [taskData(requireTask(store, parent.id)), ...children.map((t) => taskData(t))],
@@ -215,7 +219,7 @@ const registry = {
   ),
   create: tool("新增一条任务。", newTask, ({ dueDate, ...fields }, store, now) => ({
     tasks: store
-      .createMany([{ ...fields, dueDate: dueDate && resolveDate(dueDate, now) }])
+      .createMany([{ ...fields, dueDate: dueDate && resolveDate(dueDate, now) }], now)
       .map((item) => taskData(item)),
     changed: true,
   })),
@@ -228,6 +232,7 @@ const registry = {
           ...fields,
           dueDate: dueDate && resolveDate(dueDate, now),
         })),
+        now,
       );
       return { tasks: added.map((task) => taskData(task)), changed: true };
     },
