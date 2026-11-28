@@ -1,4 +1,47 @@
+import { localMinute } from "../shared/task-time.ts";
 export const dayParts = ["凌晨", "上午", "中午", "下午", "晚上"] as const;
+const numberWord = "(?:\\d+(?:\\.\\d+)?|[零一二两三四五六七八九十百]+)";
+const durationWord = "(半|" + numberWord + "(?:个?半)?)\\s*(?:个)?(小时|分钟|刻钟)";
+const fromNow = new RegExp(durationWord + "(?:以|之)?后", "u");
+const moveBy = new RegExp(
+  "(推迟|延后|延迟|顺延|往后挪|往后推|再晚|提前|往前挪)\\s*" + durationWord,
+  "u",
+);
+export function spokenNumber(text: string): number {
+  if (/^\d+(?:\.\d+)?$/.test(text)) return Number(text);
+  const value = text.replaceAll("两", "二"),
+    digits = "零一二三四五六七八九";
+  for (const [word, n] of [
+    ["百", 100],
+    ["十", 10],
+  ] as const) {
+    if (value.includes(word)) {
+      const [a, b] = value.split(word);
+      return (a ? spokenNumber(a) : 1) * n + (b ? spokenNumber(b.replace(/^零/u, "") || "零") : 0);
+    }
+  }
+  return digits.indexOf(value);
+}
+function minutes(amount: string, unit: string) {
+  const n =
+    amount === "半"
+      ? 0.5
+      : spokenNumber(amount.replace(/个?半$/u, "")) + (amount.endsWith("半") ? 0.5 : 0);
+  return Math.round(n * (unit === "小时" ? 60 : unit === "刻钟" ? 15 : 1));
+}
+export function requestedShift(text: string) {
+  const clauses = text.split(/[，,。；;！？?!]/u);
+  const moves = clauses
+    .filter((c) => !/(?:提醒|通知|不要|不用|先别|不必)/u.test(c))
+    .map((c) => moveBy.exec(c))
+    .filter((m) => m !== null);
+  if (moves.length !== 1) return;
+  const [, verb, n, unit] = moves[0];
+  return minutes(n, unit) * (/前/u.test(verb) ? -1 : 1);
+}
+export function plusMinutes(base: Date, offset: number) {
+  return localMinute(new Date(base.getTime() + offset * 60000));
+}
 export type DayPart = (typeof dayParts)[number];
 
 export function periodAt(hour: number): DayPart {
@@ -50,10 +93,17 @@ export function bindPeriods(items: Schedule[], source: string, now: Date) {
       .sort((a, b) => b.score - a.score);
     const clause =
       matches[0]?.score && matches[0].score !== matches[1]?.score ? matches[0].clause : undefined;
+    const relative = clause && !/提醒|通知/u.test(clause.text) && fromNow.exec(clause.text);
+    if (relative) {
+      const [date, time] = plusMinutes(now, minutes(relative[1], relative[2])).split("T");
+      item.dueDate = date;
+      item.eventTime = time;
+    }
     if (!item.dueDate && clause?.date) item.dueDate = clause.date;
     if (
       item.eventTime &&
       clause &&
+      !relative &&
       !/(?:[零〇一二两三四五六七八九十\d]+\s*[点时]|\d[:：]\d|半夜十二点)/u.test(source) &&
       (clause.period || item.dayPart)
     )

@@ -30,7 +30,7 @@ const ranges: Record<string, [number, number]> = {
   晚上: [18, 24],
 };
 
-function estimatedStart(task: TimeFields) {
+export function estimatedStart(task: TimeFields) {
   if (!task.periodEstimated || !task.timeRecordedAt) return;
   const next = new Date(new Date(task.timeRecordedAt).getTime() + 3600000);
   const wall = localMinute(next);

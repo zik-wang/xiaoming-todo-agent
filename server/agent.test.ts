@@ -35,6 +35,83 @@ test("随手记跨午夜仍有固定预计时间，重开与倒计时使用同�
 });
 import { createJsonTaskStore } from "./task-store.ts";
 
+test("时段按改期请求的时刻推迟五小时，跨轮追问核对同一 ID 与实时倒计时", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "shift-explanation-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = createJsonTaskStore(join(dir, "tasks.json"));
+  let clock = new Date(2026, 10, 28, 15),
+    calls = 0;
+  const agent = createAgent(
+    store,
+    async () =>
+      ++calls === 1
+        ? { action: "create", title: "领演出票", dueDate: "today", dayPart: "下午" }
+        : { action: "update", number: 1, reference: "recent", dayPart: "晚上" },
+    () => clock,
+  );
+  const history: ChatMessage[] = [];
+  async function say(content: string) {
+    history.push({ role: "user", content });
+    const answer = await agent(history);
+    history.push({ role: "assistant", content: answer });
+    return answer;
+  }
+  await say("我预期下午领演出票");
+  const original = store.list()[0];
+  assert.match(await say("下午不行了，推迟五个小时吧"), /15:00 加 5小时 = 2026-11-28 20:00/);
+  const saved = store.list()[0];
+  assert.equal(saved.id, original.id);
+  assert.equal(saved.eventTime, "20:00");
+  assert.equal(remainingTime(saved, clock.getTime()), "还有5小时");
+  clock = new Date(2026, 10, 28, 16, 30);
+  for (const message of [
+    "我推迟五个小时为什么还有一个半小时就到了？",
+    "对的",
+    "那么请问，我三点输入的推迟五小时，为什么你理解成晚上之后就还有一个半小时？",
+  ]) {
+    const answer = await say(message);
+    if (message === "对的") assert.match(answer, /领演出票.*目前排在 2026-11-28 20:00/);
+    else assert.match(answer, /15:00 加 5小时.*20:00.*还有3小时30分钟/);
+  }
+  assert.equal(calls, 2);
+  assert.deepEqual(store.list(), [saved]);
+  // Replay a receipt from the old version that stored only the evening period.
+  store.update(saved.id, { dayPart: "晚上" });
+  const old = store.list();
+  history.splice(4);
+  history[3].content = history[3].content
+    .replace(/（20:00）/u, "（晚上）")
+    .replace(/计算依据：.*?。 /u, " ");
+  assert.match(await say("为什么现在只剩一个半小时？"), /18:00.*距晚上还有1小时30分钟/);
+  await say("对的");
+  assert.match(
+    await say("我三点输入的推迟五小时，为什么只剩这么短？"),
+    /15:00 起算，应是 2026-11-28 20:00/,
+  );
+  assert.deepEqual(store.list(), old);
+});
+
+test("中文相对时间按各自分句计算，分别保留跨日钟点与明确日期", () => {
+  const items: Parameters<typeof bindPeriods>[0] = [
+    { title: "取蛋糕" },
+    { title: "取雨靴" },
+    { title: "还书", dueDate: "tomorrow", eventTime: "09:00" },
+  ];
+  bindPeriods(
+    items,
+    "半小时后去取蛋糕，四十五分钟后取雨靴，明早九点还书",
+    new Date(2026, 10, 28, 23, 25),
+  );
+  assert.deepEqual(
+    items.map((t) => [t.dueDate, t.eventTime]),
+    [
+      ["2026-11-28", "23:55"],
+      ["2026-11-29", "00:10"],
+      ["tomorrow", "09:00"],
+    ],
+  );
+});
+
 test("用另一种说法承接时间草案时，只完成草案提及的那一组", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "batch-draft-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
