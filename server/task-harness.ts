@@ -52,6 +52,17 @@ export function resolveDate(date: string, now: Date) {
     : date;
 }
 
+export function isOverdue(
+  task: { dueDate?: string; done: boolean; spanDays?: number },
+  today: string,
+) {
+  if (task.done || !task.dueDate) return false;
+  const lastDay = task.spanDays
+    ? localDate(new Date(task.dueDate + "T00:00:00"), task.spanDays)
+    : task.dueDate;
+  return lastDay < today;
+}
+
 type ActualTask = ReturnType<TaskAccess["list"]>[number];
 interface TaskData {
   parentId?: string;
@@ -233,7 +244,7 @@ const registry = {
         .filter((task) => {
           const matchesStatus = query.status === "all" || task.done === (query.status === "done");
           if (!matchesStatus || (date && task.dueDate !== date)) return false;
-          return !query.overdue || Boolean(task.dueDate && task.dueDate < today && !task.done);
+          return !query.overdue || isOverdue(task, today);
         });
       if (query.order) {
         const direction = query.order === "due_asc" ? 1 : -1;
@@ -274,11 +285,20 @@ const registry = {
       return { tasks: [taskData(updated)], changed: true };
     },
   ),
-  delete: tool("按任务 ID 删除一条任务。", z.strictObject(idField), ({ id }, store) => {
-    const deleted = requireTask(store, id);
-    if (!store.remove(id)) throw new ToolFailure("TASK_NOT_FOUND", "当前工作区找不到该任务。");
-    return { tasks: [taskData(deleted)], changed: true };
-  }),
+  delete: tool(
+    "按 ID 删除一条任务，或删除已列出的、仍然逾期的待办。",
+    z.union([z.strictObject(idField), z.strictObject({ overdueIds: z.array(idField.id).min(1) })]),
+    (input, store, now) => {
+      const ids = "id" in input ? [input.id] : input.overdueIds;
+      const deleted = ids.map((id) => requireTask(store, id));
+      if ("overdueIds" in input && deleted.some((task) => !isOverdue(task, localDate(now))))
+        throw new ToolFailure("TASK_CHANGED", "清单已变化，请重新查看过期待办。");
+      for (const id of ids) {
+        if (!store.remove(id)) throw new ToolFailure("TASK_NOT_FOUND", "当前工作区找不到该任务。");
+      }
+      return { tasks: deleted.map((task) => taskData(task)), changed: true };
+    },
+  ),
 };
 
 export type ToolName = keyof typeof registry;

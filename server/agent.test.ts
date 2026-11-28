@@ -8,6 +8,81 @@ import { createAgent } from "./agent.ts";
 import { officialCase } from "./eval-cases.ts";
 import { createJsonTaskStore } from "./task-store.ts";
 
+test("清理过期预览按稳定 ID 整批删除，保留同名已完成项、顺延期和后来新增项", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "cleanup-preview-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = createJsonTaskStore(join(dir, "tasks.json"));
+  const [undated, completed, first, second, meeting, today, last, grace] = store.createMany([
+    { title: "买牛奶" },
+    { title: "拉屎", dueDate: "2026-11-26" },
+    { title: "拉屎", dueDate: "2026-11-26" },
+    { title: "拉屎", dueDate: "2026-11-27" },
+    { title: "开会", dueDate: "2026-11-27", eventTime: "09:00" },
+    { title: "开会", dueDate: "2026-11-28" },
+    { title: "拉屎", dueDate: "2026-11-26", spanDays: 1 },
+    { title: "拉屎", dueDate: "2026-11-27", spanDays: 1 },
+  ]);
+  store.update(completed.id, { done: true });
+  const reply = createAgent(
+    store,
+    async () => {
+      throw Error("该路径不应要求模型重选目标");
+    },
+    () => new Date(2026, 10, 28, 12),
+  );
+  const start: ChatMessage = { role: "user", content: "你能把待办里面的过了时间的东西删掉吗" };
+  const preview = await reply([start]);
+  assert.deepEqual(
+    [...preview.matchAll(/^(\d+)\. 待办/gm)].map((m) => Number(m[1])),
+    [3, 4, 5, 7],
+  );
+  const later = store.create("拉屎", "2026-11-25");
+  const confirm: ChatMessage = { role: "user", content: "这些都已经过期了，取消掉" };
+  const history: ChatMessage[] = [start, { role: "assistant", content: preview }];
+  const before = store.list();
+  assert.match(await reply([...history, { role: "user", content: "先别删了" }]), /保留/);
+  assert.deepEqual(store.list(), before);
+  store.update(first.id, { dueDate: "2026-11-30" });
+  const changed = store.list();
+  assert.match(await reply([...history, confirm]), /变化/);
+  assert.deepEqual(store.list(), changed);
+  store.update(first.id, { dueDate: first.dueDate });
+  assert.match(await reply([...history, confirm]), /删除.*4 条/);
+  const survivors = [undated, completed, today, grace, later].map((t) => t.id);
+  assert.deepEqual(
+    store.list(),
+    before.filter((t) => survivors.includes(t.id)),
+  );
+  for (const target of [first, second, meeting, last])
+    assert.ok(!store.list().some((t) => t.id === target.id));
+  assert.match(await reply([...history, confirm]), /变化/);
+});
+
+test("旧版逾期列表也能确认，超过六个同名目标一次写入", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "cleanup-legacy-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = createJsonTaskStore(join(dir, "tasks.json"));
+  store.createMany(Array.from({ length: 8 }, () => ({ title: "交报表", dueDate: "2026-11-20" })));
+  const kept = store.create("交报表", "2026-12-01");
+  const reply = createAgent(
+    store,
+    async () => ({ action: "list", status: "pending", overdue: true }),
+    () => new Date(2026, 10, 28),
+  );
+  const query: ChatMessage = { role: "user", content: "有哪些逾期待办？" };
+  const list = await reply([query]);
+  assert.match(list, /^1\. 待办/);
+  assert.match(
+    await reply([
+      query,
+      { role: "assistant", content: list },
+      { role: "user", content: "把刚才列出的这些全部删了吧" },
+    ]),
+    /删除.*8 条/,
+  );
+  assert.deepEqual(store.list(), [kept]);
+});
+
 test("组合请求用简称指向两个待办时，即便模型给了编号也先澄清", async (t) => {
   const temporary = await mkdtemp(join(tmpdir(), "todo-review-"));
   t.after(() => rm(temporary, { recursive: true, force: true }));
